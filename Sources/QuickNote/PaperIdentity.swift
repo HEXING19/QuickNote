@@ -2,13 +2,17 @@ import AppKit
 
 /// Shared vector master for the edge tab, menu bar, editor and packaged app icon.
 enum PaperIdentity {
-    static let paper = NSColor(srgbRed: 0.985, green: 0.977, blue: 0.955, alpha: 1)
-    static let sidebar = NSColor(srgbRed: 0.94, green: 0.925, blue: 0.89, alpha: 1)
-    static let selected = NSColor(srgbRed: 0.88, green: 0.84, blue: 0.76, alpha: 1)
-    static let muted = NSColor(srgbRed: 0.57, green: 0.55, blue: 0.50, alpha: 1)
-    static let rule = NSColor(srgbRed: 0.88, green: 0.86, blue: 0.81, alpha: 1)
-    static let ink = NSColor(srgbRed: 0.24, green: 0.24, blue: 0.23, alpha: 1)
-    static let accent = NSColor(srgbRed: 0.79, green: 0.57, blue: 0.26, alpha: 1)
+    static let paper = NSColor(hex: 0xFAF7F1)
+    static let canvas = NSColor(hex: 0xF8F5EE)
+    static let sidebar = NSColor(hex: 0xEFECE4)
+    static let selected = NSColor(hex: 0xE3DACB)
+    static let card = NSColor(hex: 0xFCFBF8)
+    static let muted = NSColor(hex: 0x867F75)
+    static let quiet = NSColor(hex: 0x948D82)
+    static let rule = NSColor(hex: 0xEAE5DC)
+    static let ink = NSColor(hex: 0x2C2A27)
+    static let accent = NSColor(hex: 0xC48838)
+    static let border = NSColor(hex: 0x483E30).withAlphaComponent(0.09)
 
     static func drawMark(in rect: NSRect, monochrome: Bool = false) {
         NSGraphicsContext.saveGraphicsState()
@@ -49,4 +53,8 @@ enum PaperIdentity {
         image.accessibilityDescription = "QuickNote折角纸条"
         return image
     }
+}
+
+extension NSColor {
+    convenience init(hex: UInt32) { self.init(srgbRed: CGFloat((hex >> 16) & 255)/255, green: CGFloat((hex >> 8) & 255)/255, blue: CGFloat(hex & 255)/255, alpha: 1) }
 }

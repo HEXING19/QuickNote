@@ -2,7 +2,13 @@ import AppKit
 
 /// Font changes are text edits, so undo and autosave follow the same path as typing.
 open class FontSizingTextView: NSTextView {
+    open var bodyFontSize: CGFloat { 14 }
+
     open override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
+        if hasMarkedText() {
+            super.drawInsertionPoint(in: rect, color: color, turnedOn: flag)
+            return
+        }
         super.drawInsertionPoint(in: visibleInsertionPointRect(rect), color: color, turnedOn: flag)
     }
 
@@ -14,7 +20,7 @@ open class FontSizingTextView: NSTextView {
         var lineStart = 0
         var contentEnd = 0
         text.getLineStart(&lineStart, end: nil, contentsEnd: &contentEnd, for: NSRange(location: location, length: 0))
-        let bodyFont = NSFont.systemFont(ofSize: 14)
+        let bodyFont = NSFont.systemFont(ofSize: bodyFontSize)
         let caretFont = lineStart == contentEnd ? bodyFont : (typingAttributes[.font] as? NSFont ?? font ?? bodyFont)
         let height = caretFont.pointSize
         let fontInset = max(0, (caretFont.ascender - caretFont.descender - height) / 2)
@@ -50,7 +56,7 @@ open class FontSizingTextView: NSTextView {
         var changed = false
         for range in ranges {
             storage.enumerateAttribute(.font, in: range) { value, run, _ in
-                let font = value as? NSFont ?? NSFont.systemFont(ofSize: 14)
+                let font = value as? NSFont ?? NSFont.systemFont(ofSize: bodyFontSize)
                 let size = min(96, max(8, font.pointSize + delta))
                 guard size != font.pointSize else { return }
                 updated.addAttribute(.font, value: NSFontManager.shared.convert(font, toSize: size), range: run)
@@ -79,9 +85,14 @@ open class FontSizingTextView: NSTextView {
         guard let storage = textStorage else { return [] }
         var runs: [NoteStore.FontSizeRun] = []
         storage.enumerateAttribute(.font, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
-            let size = (value as? NSFont)?.pointSize ?? 14
-            if size != 14 {
-                runs.append(.init(location: range.location, length: range.length, size: Double(size)))
+            let size = (value as? NSFont)?.pointSize ?? bodyFontSize
+            if size != bodyFontSize {
+                // Font fallback can split adjacent Chinese and Latin glyphs of the same size.
+                if let last = runs.last, last.size == size, last.location + last.length == range.location {
+                    runs[runs.count-1] = .init(location: last.location, length: last.length+range.length, size: last.size)
+                } else {
+                    runs.append(.init(location: range.location, length: range.length, size: Double(size)))
+                }
             }
         }
         return runs
@@ -90,7 +101,7 @@ open class FontSizingTextView: NSTextView {
     public func loadFontSizes(_ runs: [NoteStore.FontSizeRun]) {
         guard let storage = textStorage else { return }
         storage.beginEditing()
-        storage.addAttribute(.font, value: NSFont.systemFont(ofSize: 14), range: NSRange(location: 0, length: storage.length))
+        storage.addAttribute(.font, value: NSFont.systemFont(ofSize: bodyFontSize), range: NSRange(location: 0, length: storage.length))
         for run in runs where run.location >= 0 && run.length > 0 && run.location <= storage.length && run.length <= storage.length - run.location {
             storage.addAttribute(.font, value: NSFont.systemFont(ofSize: run.size), range: NSRange(location: run.location, length: run.length))
         }

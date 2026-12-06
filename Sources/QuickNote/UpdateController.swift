@@ -3,7 +3,7 @@ import CryptoKit
 import QuickNoteCore
 
 private struct GitHubRelease: Decodable {
-    struct Asset: Decodable { let name: String; let browser_download_url: URL; let digest: String? }
+    struct Asset: Decodable { let name: String; let size: Int64?; let browser_download_url: URL; let digest: String? }
     let tag_name: String
     let body: String?
     let draft: Bool
@@ -32,14 +32,25 @@ final class UpdateController {
                 let release = try JSONDecoder().decode(GitHubRelease.self, from: data)
                 guard !release.draft, !release.prerelease,
                       let latest = ReleaseVersion(release.tag_name),
-                      let current = ReleaseVersion(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.2") else { throw failure("发布版本格式不受支持。") }
+                      let current = ReleaseVersion(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1.0") else { throw failure("发布版本格式不受支持。") }
                 guard latest > current else { if !automatic { app?.alert("已是最新版本", "当前没有可用的 QuickNote 更新。") }; return }
                 let version = release.tag_name.hasPrefix("v") ? String(release.tag_name.dropFirst()) : release.tag_name
                 guard let asset = release.assets.first(where: { $0.name == "QuickNote-\(version)-universal.zip" }),
                       asset.browser_download_url.scheme == "https", asset.browser_download_url.host == "github.com",
                       asset.browser_download_url.path.hasPrefix("/HEXING19/QuickNote/releases/download/"),
                       let digest = asset.digest, digest.hasPrefix("sha256:"), digest.count == 71 else { throw failure("发布缺少 Universal ZIP 或 SHA-256 校验信息。") }
-                guard confirm("发现 QuickNote \(version)", String((release.body ?? "新版本已发布。").prefix(1800)), button: "下载更新") else { return }
+                if automatic && app?.defaults.string(forKey: "skippedVersion") == version { return }
+                let currentVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1.0"
+                let size = asset.size.map { " · 更新包约 " + ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? ""
+                let decision = PaperConfirmation(title: "软件更新", heading: "QuickNote \(version) 现已发布",
+                    subtitle: "当前版本 " + currentVersion + size, label: "更新内容", detail: release.body ?? "新版本已发布。",
+                    confirm: "下载更新", skipVersion: true)
+                let old = app?.inDialog ?? false
+                app?.inDialog = true
+                let choice = decision.run()
+                app?.inDialog = old
+                if choice == .skip { app?.defaults.set(version, forKey: "skippedVersion") }
+                guard choice == .confirm else { return }
                 interactive = true
                 let (file, downloadResponse) = try await URLSession.shared.download(from: asset.browser_download_url)
                 defer { try? FileManager.default.removeItem(at: file) }
@@ -79,9 +90,7 @@ final class UpdateController {
         let old = app?.inDialog ?? false; app?.inDialog = true
         defer { app?.inDialog = old }
         NSApp.activate(ignoringOtherApps: true)
-        let alert = NSAlert(); alert.messageText = title; alert.informativeText = detail
-        alert.addButton(withTitle: button); alert.addButton(withTitle: "稍后")
-        return alert.runModal() == .alertFirstButtonReturn
+        return PaperConfirmation(title: "软件更新", heading: title, subtitle: "QuickNote", label: "安装更新", detail: detail, confirm: button).run() == .confirm
     }
     private func failure(_ text: String) -> Error { NSError(domain: "QuickNote.Update", code: 1, userInfo: [NSLocalizedDescriptionKey: text]) }
     private static func checkResponse(_ response: URLResponse) throws {

@@ -2,11 +2,7 @@ import AppKit
 import Carbon
 import ServiceManagement
 import QuickNoteCore
-import Quartz
 
-extension NSColor {
-    convenience init(hex: UInt32) { self.init(srgbRed: CGFloat((hex >> 16) & 255)/255, green: CGFloat((hex >> 8) & 255)/255, blue: CGFloat(hex & 255)/255, alpha: 1) }
-}
 let ink = PaperIdentity.ink
 let muted = PaperIdentity.muted
 let line = PaperIdentity.rule
@@ -37,86 +33,11 @@ final class PaperScrollView: NSScrollView {
         }
     }
 }
-final class PaperView: FontSizingTextView, QLPreviewPanelDataSource {
-    private let atmosphereCaret = AtmosphereCaret()
-    private var pendingStrike: Bool?
-    var atmosphere = WritingAtmosphere.paper {
-        didSet {
-            hideAtmosphereCaret()
-            updateInsertionPointStateAndRestartTimer(true)
-        }
-    }
-
-    func hideAtmosphereCaret() {
-        atmosphereCaret.isHidden = true
-        pendingStrike = nil
-    }
-
-    override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
-        guard atmosphere != .paper, !hasMarkedText() else {
-            atmosphereCaret.isHidden = true
-            super.drawInsertionPoint(in: rect, color: color, turnedOn: flag)
-            return
-        }
-        guard flag, isEditable, window?.isKeyWindow == true, selectedRange().length == 0 else {
-            atmosphereCaret.isHidden = true
-            return
-        }
-        if atmosphereCaret.superview == nil {
-            atmosphereCaret.wantsLayer = true
-            addSubview(atmosphereCaret, positioned: .above, relativeTo: nil)
-        }
-        let caret = visibleInsertionPointRect(rect)
-        let text = string as NSString
-        let location = selectedRange().location
-        let beforeCharacter = location < text.length
-            && text.rangeOfCharacter(from: .newlines, range: NSRange(location: location, length: 1)).location == NSNotFound
-        let width = max(6, caret.height * (beforeCharacter ? 0.88 : 0.58))
-        atmosphereCaret.atmosphere = atmosphere
-        atmosphereCaret.outlinesNextCharacter = beforeCharacter
-        atmosphereCaret.frame = NSRect(x: caret.minX, y: caret.minY, width: width, height: caret.height)
-        atmosphereCaret.needsDisplay = true
-        atmosphereCaret.isHidden = false
-        if let lineFeed = pendingStrike {
-            pendingStrike = nil
-            atmosphereCaret.pulse(lineFeed: lineFeed)
-        }
-    }
-
-    override func insertText(_ insertString: Any, replacementRange: NSRange) {
-        let value = (insertString as? NSAttributedString)?.string ?? insertString as? String ?? ""
-        if atmosphere != .paper, isEditable, !value.isEmpty {
-            pendingStrike = value.hasSuffix("\n")
-        }
-        super.insertText(insertString, replacementRange: replacementRange)
-    }
-
-    override func insertNewline(_ sender: Any?) {
-        if atmosphere != .paper, isEditable, !hasMarkedText() { pendingStrike = true }
-        super.insertNewline(sender)
-    }
-
-    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-        hideAtmosphereCaret()
-        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
-    }
-
-    override func resignFirstResponder() -> Bool {
-        let resigned = super.resignFirstResponder()
-        if resigned { hideAtmosphereCaret() }
-        return resigned
-    }
-
+final class PaperView: CottonTextView {
     var escape: (() -> Void)?
-    var quickLookItem: NSURL?
     var store: NoteStore?
-    var previewImage: ((PaperImage) -> Void)?
+    var previewImage: ((Int) -> Void)?
     var imagePasteFailed: ((String) -> Void)?
-    override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { quickLookItem != nil }
-    override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) { panel.dataSource = self }
-    override func endPreviewPanelControl(_ panel: QLPreviewPanel!) { panel.dataSource = nil }
-    func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int { quickLookItem == nil ? 0 : 1 }
-    func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> (any QLPreviewItem)! { quickLookItem }
     override func cancelOperation(_ sender: Any?) {
         if hasMarkedText() { super.cancelOperation(sender) } else { escape?() }
     }
@@ -124,8 +45,13 @@ final class PaperView: FontSizingTextView, QLPreviewPanelDataSource {
         if !pasteImage(from: .general) { pasteAsPlainText(sender) }
     }
     @discardableResult func pasteImage(from pasteboard: NSPasteboard) -> Bool {
-        guard isEditable, let store, let type = pasteboard.availableType(from: PaperImage.pasteboardTypes) else { return false }
-        guard let data = pasteboard.data(forType: type), let thumbnail = PaperImage.thumbnail(from: data) else {
+        guard isEditable, let store else { return false }
+        let file = pasteboard.string(forType: .fileURL).flatMap(URL.init(string:)).flatMap { $0.isFileURL ? $0 : nil }
+        let type = pasteboard.availableType(from: PaperImage.pasteboardTypes)
+        let fileData = file.flatMap { try? Data(contentsOf: $0, options: .mappedIfSafe) }
+        let original = fileData.flatMap { PaperImage.thumbnail(from: $0) != nil ? $0 : nil }
+        guard original != nil || type != nil else { return false }
+        guard let data = original ?? type.flatMap({ pasteboard.data(forType: $0) }), let thumbnail = PaperImage.thumbnail(from: data) else {
             if pasteboard.string(forType: .string) != nil { return false }
             imagePasteFailed?("剪贴板中的图片无法读取。"); return true
         }
@@ -136,7 +62,7 @@ final class PaperView: FontSizingTextView, QLPreviewPanelDataSource {
             let breaks = CharacterSet.newlines
             let needsBreak = selection.location > 0 && text.rangeOfCharacter(from: breaks, options: [], range: NSRange(location: selection.location - 1, length: 1)).location == NSNotFound
             let insertion = NSMutableAttributedString(string: needsBreak ? "\n" : "", attributes: typingAttributes)
-            insertion.append(NSAttributedString(attachment: PaperImage(id: id, thumbnail: thumbnail)))
+            insertion.append(NSAttributedString(attachment: PaperImage(id: id, thumbnail: thumbnail, filename: original == nil ? nil : file?.lastPathComponent, medium: preference(.mediumImages))))
             insertion.append(NSAttributedString(string: "\n", attributes: typingAttributes))
             breakUndoCoalescing()
             insertText(insertion, replacementRange: selection)
@@ -154,7 +80,7 @@ final class PaperView: FontSizingTextView, QLPreviewPanelDataSource {
         var images: [NoteStore.ImageRun] = []
         storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
             guard let image = value as? PaperImage else { return }
-            for location in range.location..<NSMaxRange(range) { images.append(.init(location: location, id: image.id)) }
+            for location in range.location..<NSMaxRange(range) { images.append(.init(location: location, id: image.id, filename: image.filename)) }
         }
         return images
     }
@@ -162,9 +88,18 @@ final class PaperView: FontSizingTextView, QLPreviewPanelDataSource {
         guard let storage = textStorage else { return }
         storage.beginEditing()
         for image in images {
-            storage.addAttribute(.attachment, value: PaperImage(id: image.id, data: store?.imageData(for: image.id)), range: NSRange(location: image.location, length: 1))
+            storage.addAttribute(.attachment, value: PaperImage(id: image.id, thumbnail: store?.imageData(for: image.id).flatMap(PaperImage.thumbnail), filename: image.filename, medium: preference(.mediumImages)), range: NSRange(location: image.location, length: 1))
         }
         storage.endEditing()
+    }
+    func refreshImageDensity() {
+        guard let storage = textStorage else { return }
+        let range = NSRange(location: 0, length: storage.length)
+        storage.enumerateAttribute(.attachment, in: range) { value, _, _ in
+            (value as? PaperImage)?.medium = preference(.mediumImages)
+        }
+        layoutManager?.invalidateLayout(forCharacterRange: range, actualCharacterRange: nil)
+        needsDisplay = true
     }
     func imageIndex(at point: NSPoint) -> Int? {
         guard let manager = layoutManager, let container = textContainer, let storage = textStorage else { return nil }
@@ -180,10 +115,10 @@ final class PaperView: FontSizingTextView, QLPreviewPanelDataSource {
     override func mouseDown(with event: NSEvent) {
         if !hasMarkedText(), event.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty,
            let index = imageIndex(at: convert(event.locationInWindow, from: nil)),
-           let image = textStorage?.attribute(.attachment, at: index, effectiveRange: nil) as? PaperImage {
+           textStorage?.attribute(.attachment, at: index, effectiveRange: nil) is PaperImage {
             window?.makeFirstResponder(self)
             setSelectedRange(NSRange(location: index, length: 1))
-            if event.clickCount == 2 { previewImage?(image) }
+            previewImage?(index)
             return
         }
         super.mouseDown(with: event)
@@ -252,9 +187,7 @@ final class HandleView: NSView {
     static let restingWidth: CGFloat = 29.4
     static let expandedWidth: CGFloat = 85.4
     static let paperHeight: CGFloat = 50.4
-    var atmosphere = WritingAtmosphere.paper {
-        didSet { needsDisplay = true }
-    }
+    var left = false { didSet { needsDisplay = true } }
     var clicked: (() -> Void)?
     var moved: ((CGFloat) -> Void)?
     var finishedDrag: (() -> Void)?
@@ -274,29 +207,42 @@ final class HandleView: NSView {
         super.setFrameSize(newSize); needsDisplay = true
     }
     override func draw(_ dirtyRect: NSRect) {
-        // The right edge stays flush with the display; only the left edge moves.
         NSGraphicsContext.saveGraphicsState()
         defer { NSGraphicsContext.restoreGraphicsState() }
-        let scale = NSAffineTransform(); scale.scale(by: 0.7); scale.concat()
-        let r = NSRect(x: 0, y: 0, width: bounds.width/0.7, height: bounds.height/0.7)
-        let path = NSBezierPath()
-        path.move(to: NSPoint(x: r.maxX, y: 0))
-        path.line(to: NSPoint(x: 16, y: 0))
-        path.curve(to: NSPoint(x: 0, y: 16), controlPoint1: NSPoint(x: 5, y: 0), controlPoint2: NSPoint(x: 0, y: 5))
-        path.line(to: NSPoint(x: 0, y: r.height-16))
-        path.curve(to: NSPoint(x: 16, y: r.height), controlPoint1: NSPoint(x: 0, y: r.height-5), controlPoint2: NSPoint(x: 5, y: r.height))
-        path.line(to: NSPoint(x: r.maxX, y: r.height)); path.close()
-        PaperIdentity.paper.setFill(); path.fill()
+        if left {
+            let mirror = NSAffineTransform()
+            mirror.translateX(by: bounds.width, yBy: 0)
+            mirror.scaleX(by: -1, yBy: 1)
+            mirror.concat()
+        }
+        let scale = NSAffineTransform()
+        scale.scale(by: 0.7)
+        scale.concat()
+        let rect = NSRect(x: 0, y: 0, width: bounds.width/0.7, height: bounds.height/0.7)
+        let paper = NSBezierPath()
+        paper.move(to: NSPoint(x: rect.maxX, y: 0))
+        paper.line(to: NSPoint(x: 16, y: 0))
+        paper.curve(to: NSPoint(x: 0, y: 16), controlPoint1: NSPoint(x: 5, y: 0), controlPoint2: NSPoint(x: 0, y: 5))
+        paper.line(to: NSPoint(x: 0, y: rect.height-16))
+        paper.curve(to: NSPoint(x: 16, y: rect.height), controlPoint1: NSPoint(x: 0, y: rect.height-5), controlPoint2: NSPoint(x: 5, y: rect.height))
+        paper.line(to: NSPoint(x: rect.maxX, y: rect.height))
+        paper.close()
+        PaperIdentity.paper.setFill()
+        paper.fill()
+
         let fold = NSBezierPath()
-        fold.move(to: NSPoint(x: 1, y: 13)); fold.line(to: NSPoint(x: 11, y: 13))
+        fold.move(to: NSPoint(x: 1, y: 13))
+        fold.line(to: NSPoint(x: 11, y: 13))
         fold.curve(to: NSPoint(x: 14, y: 10), controlPoint1: NSPoint(x: 13, y: 13), controlPoint2: NSPoint(x: 14, y: 12))
         fold.line(to: NSPoint(x: 14, y: 1))
         fold.curve(to: NSPoint(x: 1, y: 13), controlPoint1: NSPoint(x: 6, y: 3), controlPoint2: NSPoint(x: 2, y: 7))
-        NSColor(srgbRed: 0.88, green: 0.82, blue: 0.70, alpha: 1).setFill(); fold.fill()
-        atmosphere.drawMark(in: NSRect(x: 11, y: (r.height-23)/2, width: 23, height: 23))
+        NSColor(hex: 0xDFD6C5).setFill()
+        fold.fill()
+        PaperIdentity.drawMark(in: NSRect(x: 11, y: (rect.height-23)/2, width: 23, height: 23))
+
         let progress = max(0, min(1, (bounds.width-Self.restingWidth)/(Self.expandedWidth-Self.restingWidth)))
         if progress > 0 {
-            ("记一下" as NSString).draw(at: NSPoint(x: 45, y: (r.height-19)/2), withAttributes: [
+            ("记一下" as NSString).draw(at: NSPoint(x: 45, y: (rect.height-19)/2), withAttributes: [
                 .font: NSFont.systemFont(ofSize: 15, weight: .medium),
                 .foregroundColor: PaperIdentity.ink.withAlphaComponent(progress)
             ])
@@ -325,9 +271,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
     var panel: NotePanel!
     var handle: NSPanel!
     var handleView: HandleView!
-    private var atmosphereButton: NSButton!
-    private lazy var atmosphere = defaults.string(forKey: "writingAtmosphere")
-        .flatMap(WritingAtmosphere.init(rawValue:)) ?? .paper
+    var pinned = false
+    var pinButton: PaperButton!
+    var soundButton: PaperButton!
+    var tearButton: PaperButton!
+    var archiveLink: PaperButton!
+    var archiveController: ArchiveWindowController?
+    var noticeTimer: Timer?
+    var tearing = false
     var editor: PaperView!
     var placeholder: NSTextField!
     var statusLabel: NSTextField!
@@ -341,11 +292,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
     var hotHandler: EventHandlerRef?
     var dirty = false
     var inDialog = false
-    var imagePreview: QLPreviewPanel?
-    var previewVisibilityTimer: Timer?
-    var restoreImagePreview: (() -> Void)?
+    var imagePreview: ImageWindowController?
     var saveTimer: Timer?
-    var openGeneration = 0
     var drawerInteraction = DrawerInteraction()
     var hoverTimer: Timer?
     var currentScreen: NSScreen { handle?.screen ?? NSScreen.main ?? NSScreen.screens[0] }
@@ -366,6 +314,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         }
         do { store = try NoteStore(directory: root) } catch { alert("无法打开记录目录", error.localizedDescription) }
         defaults.removeObject(forKey: "pinned")
+        defaults.register(defaults: PaperPreference.initial)
         buildPanel(); buildHandle(); buildStatusMenu()
         if !CommandLine.arguments.contains("--settings-preview") && !CommandLine.arguments.contains("--paper-preview") { registerShortcut(defaults.integer(forKey: "shortcut")) }
         if let message = store?.recoveryMessage { statusLabel.stringValue = message; statusLabel.textColor = NSColor(hex: 0x92400e) }
@@ -374,16 +323,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         }
         localMouse = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             if let self {
-                if event.window == self.panel { self.commitPreview() }
+                if event.window == self.panel {
+                    self.commitPreview()
+                }
                 else if event.window != self.handle { self.clickedOutside() }
             }
             return event
         }
         localKey = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
-            if let preview = self.imagePreview, preview.isKeyWindow, event.keyCode == 53 {
-                self.closeImagePreview(); return nil
-            }
             if event.window === self.panel, self.panel.isKeyWindow, self.panel.firstResponder === self.editor,
                self.editor.handleFontSizeShortcut(event) { return nil }
             let index = self.defaults.integer(forKey: "shortcut")
@@ -400,7 +348,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         }
         NotificationCenter.default.addObserver(self, selector: #selector(screenChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(deactivated), name: NSApplication.didResignActiveNotification, object: nil)
-        if preview || !defaults.bool(forKey: "hasLaunched") { showPanel(onPointerScreen: false); defaults.set(true, forKey: "hasLaunched") }
+        if preview || !defaults.bool(forKey: "hasLaunched") { showPanel(); defaults.set(true, forKey: "hasLaunched") }
         if CommandLine.arguments.contains("--settings-preview") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self.captureSettingsPreview() }
         }
@@ -431,90 +379,109 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
     func label(_ text: String, size: CGFloat = 12, color: NSColor = muted) -> NSTextField {
         let v = NSTextField(labelWithString: text); v.font = .systemFont(ofSize: size); v.textColor = color; v.translatesAutoresizingMaskIntoConstraints = false; return v
     }
-    func iconButton(_ name: String, title: String, action: Selector) -> NSButton {
-        let button = NSButton(image: symbol(name)!, target: self, action: action)
-        button.isBordered = false; button.contentTintColor = muted; button.toolTip = title; button.setAccessibilityLabel(title)
-        button.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([button.widthAnchor.constraint(equalToConstant: 34), button.heightAnchor.constraint(equalToConstant: 34)])
-        return button
+    func enabled(_ key: PaperPreference) -> Bool { defaults.bool(forKey: key.rawValue) }
+
+    func setPreference(_ key: PaperPreference, _ value: Bool) {
+        defaults.set(value, forKey: key.rawValue)
+        switch key {
+        case .dockLeft:
+            handleView.left = value
+            positionHandle(on: currentScreen)
+            if panel.isVisible { panel.setFrame(drawerFrame(), display: true) }
+        case .sound:
+            soundButton.image = symbol(value ? "speaker.wave.2" : "speaker.slash")
+            soundButton.toolTip = value ? "关闭纸笔声音" : "开启纸笔声音"
+        case .mediumImages: editor.refreshImageDensity()
+        case .inkMotion: editor.stopInk()
+        default: break
+        }
+        editor.needsDisplay = true
     }
+
     func buildPanel() {
-        panel = NotePanel(contentRect: NSRect(x: 0, y: 0, width: 360, height: 520), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.title = "QuickNote"; panel.identifier = NSUserInterfaceItemIdentifier("QuickNoteEditor")
+        panel = NotePanel(contentRect: .init(x: 0, y: 0, width: 320, height: 310), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.title = "速记"; panel.identifier = NSUserInterfaceItemIdentifier("QuickNoteEditor")
         panel.isFloatingPanel = true; panel.hidesOnDeactivate = false; panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = true; panel.delegate = self
-        let root = NSView(); root.wantsLayer = true; root.layer?.backgroundColor = chrome.cgColor; root.layer?.cornerRadius = 16; root.layer?.borderWidth = 0; root.layer?.borderColor = line.cgColor; root.layer?.masksToBounds = true
-        root.appearance = NSAppearance(named: .aqua); panel.contentView = root
-        let title = label("速记", size: 14, color: ink)
-        let close = iconButton("xmark", title: "收起（Esc）", action: #selector(hideAction))
-        atmosphereButton = NSButton(title: atmosphere.title + " ⌄", target: self, action: #selector(showAtmosphereMenu))
-        atmosphereButton.font = .systemFont(ofSize: 12)
-        atmosphereButton.isBordered = false
-        atmosphereButton.refusesFirstResponder = true
-        atmosphereButton.translatesAutoresizingMaskIntoConstraints = false
-        atmosphereButton.setAccessibilityLabel("写作氛围")
-        atmosphereButton.setAccessibilityValue(atmosphere.title)
-        let topLine = NSView(); topLine.wantsLayer = true; topLine.layer?.backgroundColor = line.cgColor; topLine.translatesAutoresizingMaskIntoConstraints = false
-        let scroll = PaperScrollView(); scroll.drawsBackground = true; scroll.backgroundColor = PaperIdentity.paper; scroll.hasHorizontalScroller = false; scroll.horizontalScrollElasticity = .none; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.borderType = .noBorder; scroll.translatesAutoresizingMaskIntoConstraints = false
-        editor = PaperView(frame: NSRect(x: 0, y: 0, width: 360, height: 420))
-        editor.atmosphere = atmosphere
-        editor.minSize = NSSize(width: 0, height: 0); editor.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        let root = PaperSurface(chrome, radius: 18)
+        panel.contentView = root
+        paperLabel("速记", .init(x: 16, y: 12, width: 160, height: 24), in: root, size: 15.5, weight: .semibold)
+        soundButton = PaperButton("纸笔声音", icon: enabled(.sound) ? "speaker.wave.2" : "speaker.slash", style: .icon) { [weak self] in
+            guard let self else { return }
+            self.setPreference(.sound, !self.enabled(.sound))
+            self.settingsController?.showCurrentPage()
+        }
+        pinButton = PaperButton("临时置顶", icon: "pin", style: .icon) { [weak self] in
+            guard let self else { return }; self.setPinned(!self.pinned)
+        }
+        let close = PaperButton("收起", icon: "xmark", style: .icon) { [weak self] in self?.hideAction() }
+        for (index, button) in [soundButton!, pinButton!, close].enumerated() {
+            button.frame = .init(x: 216 + index*31, y: 9, width: 28, height: 28)
+            button.toolTip = button.title; button.contentTintColor = muted; root.addSubview(button)
+        }
+        root.addSubview(PaperSurface(line, frame: .init(x: 15, y: 45, width: 290, height: 1)))
+        let scroll = PaperScrollView(frame: .init(x: 0, y: 46, width: 320, height: 220))
+        scroll.autoresizingMask = [.width, .height]; scroll.drawsBackground = false
+        scroll.hasHorizontalScroller = false; scroll.horizontalScrollElasticity = .none
+        scroll.hasVerticalScroller = true; scroll.scrollerStyle = .overlay; scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder; root.addSubview(scroll)
+        editor = PaperView(frame: scroll.bounds)
+        editor.preference = { [weak self] in self?.enabled($0) == true }
+        editor.minSize = scroll.bounds.size
+        editor.maxSize = .init(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         editor.isVerticallyResizable = true; editor.isHorizontallyResizable = false; editor.autoresizingMask = [.width]
-        editor.textContainer?.containerSize = NSSize(width: 360, height: CGFloat.greatestFiniteMagnitude)
-        editor.textContainer?.widthTracksTextView = true
+        editor.textContainer?.widthTracksTextView = true; editor.textContainer?.lineFragmentPadding = 0
         editor.isRichText = true; editor.importsGraphics = false; editor.allowsUndo = true
         editor.isAutomaticQuoteSubstitutionEnabled = false; editor.isAutomaticDashSubstitutionEnabled = false
-        editor.font = .systemFont(ofSize: 14); editor.textColor = ink; editor.insertionPointColor = PaperIdentity.ink
-        editor.backgroundColor = PaperIdentity.paper; editor.textContainerInset = NSSize(width: 16, height: 20)
-        let paragraph = NSMutableParagraphStyle(); paragraph.lineSpacing = 7; paragraph.lineBreakMode = .byCharWrapping; editor.defaultParagraphStyle = paragraph
-        editor.typingAttributes = [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: ink, .paragraphStyle: paragraph]
-        editor.string = store?.text ?? ""; editor.delegate = self; editor.isEditable = store != nil && store?.isBlocked == false
-        editor.loadFontSizes(store?.fontSizes ?? [])
-        editor.store = store; editor.loadImages(store?.images ?? [])
-        editor.previewImage = { [weak self] image in self?.showImagePreview(image) }
-        editor.imagePasteFailed = { [weak self] message in self?.alert("无法粘贴图片", message) }
-        editor.escape = { [weak self] in self?.hidePanel(restoreFocus: true) }
-        scroll.documentView = editor
-        scroll.tile()
-        placeholder = label("先记下来…", size: 14, color: NSColor(hex: 0xa1a1aa)); placeholder.isHidden = !editor.string.isEmpty
-        statusLabel = label(store == nil ? "存储不可用 · 请先导出文字" : "自动保存", size: 11)
-        saveIcon = NSImageView(image: symbol("checkmark.circle")!); saveIcon.contentTintColor = muted; saveIcon.translatesAutoresizingMaskIntoConstraints = false
-        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        for v in [title, close, atmosphereButton!, topLine, scroll, placeholder!, saveIcon!, statusLabel!] { root.addSubview(v) }
-        NSLayoutConstraint.activate([
-            title.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22), title.topAnchor.constraint(equalTo: root.topAnchor, constant: 18),
-            close.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -8), close.centerYAnchor.constraint(equalTo: title.centerYAnchor),
-            atmosphereButton.trailingAnchor.constraint(equalTo: close.leadingAnchor, constant: -4),
-            atmosphereButton.centerYAnchor.constraint(equalTo: title.centerYAnchor),
-            atmosphereButton.heightAnchor.constraint(equalToConstant: 26),
-            topLine.topAnchor.constraint(equalTo: root.topAnchor, constant: 48), topLine.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22), topLine.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16), topLine.heightAnchor.constraint(equalToConstant: 0.5),
-            scroll.topAnchor.constraint(equalTo: topLine.bottomAnchor), scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 1), scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -1), scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -44),
-            placeholder.leadingAnchor.constraint(equalTo: scroll.leadingAnchor, constant: 21), placeholder.topAnchor.constraint(equalTo: scroll.topAnchor, constant: 20),
-            saveIcon.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22), saveIcon.centerYAnchor.constraint(equalTo: statusLabel.centerYAnchor), saveIcon.widthAnchor.constraint(equalToConstant: 15), saveIcon.heightAnchor.constraint(equalToConstant: 15),
-            statusLabel.leadingAnchor.constraint(equalTo: saveIcon.trailingAnchor, constant: 6), statusLabel.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -18), statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -22)
-        ])
-    }
-    @objc private func showAtmosphereMenu(_ sender: NSButton) {
-        let menu = NSMenu()
-        for mode in WritingAtmosphere.allCases {
-            let item = menu.addItem(withTitle: mode.title, action: #selector(selectAtmosphere), keyEquivalent: "")
-            item.target = self
-            item.state = mode == atmosphere ? .on : .off
-            item.representedObject = mode.rawValue
-        }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.isFlipped ? sender.bounds.maxY : sender.bounds.minY), in: sender)
+        editor.textContainerInset = .init(width: 20, height: 12)
+        editor.insertionPointColor = ink; editor.backgroundColor = chrome
+        editor.delegate = self; editor.store = store
+        editor.isEditable = store != nil && store?.isBlocked == false
+        editor.previewImage = { [weak self] in self?.showImagePreview(at: $0) }
+        editor.imagePasteFailed = { [weak self] in self?.alert("无法粘贴图片", $0) }
+        editor.escape = { [weak self] in if self?.pinned == false { self?.hideAction() } }
+        scroll.documentView = editor; scroll.tile()
+        placeholder = paperLabel("", .init(x: 19, y: 62, width: 281, height: 26), in: root, size: 15, color: NSColor(hex: 0xB5ADA1))
+        placeholder.stringValue = "随时记下想法…"
+        saveIcon = NSImageView(frame: .init(x: 16, y: 280, width: 13, height: 13))
+        saveIcon.image = symbol("checkmark.circle"); saveIcon.contentTintColor = PaperIdentity.quiet; root.addSubview(saveIcon)
+        statusLabel = paperLabel("自动保存", .init(x: 34, y: 278, width: 184, height: 20), in: root, color: PaperIdentity.quiet)
+        archiveLink = PaperButton("查看留档", style: .quiet) { [weak self] in self?.showArchive() }
+        archiveLink.frame = .init(x: 29, y: 276, width: 188, height: 29)
+        archiveLink.contentTintColor = NSColor(hex: 0xA66B20); archiveLink.isHidden = true; root.addSubview(archiveLink)
+        tearButton = PaperButton("撕纸换新", icon: "scissors", style: .quiet) { [weak self] in self?.tearSheet() }
+        tearButton.frame = .init(x: 222, y: 276, width: 86, height: 29)
+        tearButton.contentTintColor = muted; root.addSubview(tearButton)
+        loadSheet()
+        if store == nil { statusLabel.stringValue = "存储不可用 · 请先导出文字" }
     }
 
-    @objc private func selectAtmosphere(_ sender: NSMenuItem) {
-        guard let identifier = sender.representedObject as? String,
-              let mode = WritingAtmosphere(rawValue: identifier) else { return }
-        atmosphere = mode
-        defaults.set(mode.rawValue, forKey: "writingAtmosphere")
-        atmosphereButton.title = mode.title + " ⌄"
-        atmosphereButton.setAccessibilityValue(mode.title)
-        handleView.atmosphere = mode
-        editor.atmosphere = mode
+    func setPinned(_ value: Bool) {
+        pinned = value
+        pinButton.state = value ? .on : .off
+        pinButton.toolTip = value ? "取消置顶" : "临时置顶"
+        pinButton.contentTintColor = value ? PaperIdentity.accent : muted
+        if !dirty && store != nil && store?.recoveryMessage == nil { statusLabel.stringValue = value ? "自动保存 · 已置顶" : "自动保存" }
+    }
+
+    func loadSheet() {
+        editor.stopInk()
+        let style = NSMutableParagraphStyle()
+        style.minimumLineHeight = 28; style.lineBreakMode = .byCharWrapping
+        editor.defaultParagraphStyle = style
+        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 15), .foregroundColor: ink, .paragraphStyle: style]
+        editor.textStorage?.setAttributedString(NSAttributedString(string: store?.text ?? "", attributes: attributes))
+        editor.loadFontSizes(store?.fontSizes ?? [])
+        editor.loadImages(store?.images ?? [])
+        editor.loadCrossedItems(store?.crossedItems ?? [])
+        editor.typingAttributes = attributes
+        editor.undoManager?.removeAllActions()
+        editor.setSelectedRange(.init(location: 0, length: 0))
+        editor.scrollRangeToVisible(editor.selectedRange())
+        placeholder.isHidden = !editor.string.isEmpty
+        tearButton.isEnabled = !editor.string.isEmpty && store?.isBlocked == false
+        dirty = false
     }
 
     func buildHandle() {
@@ -522,37 +489,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         handle.level = .floating; handle.hidesOnDeactivate = false; handle.isOpaque = false; handle.backgroundColor = .clear; handle.hasShadow = false
         handle.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         handleView = HandleView(frame: NSRect(x: 0, y: 0, width: HandleView.restingWidth, height: HandleView.paperHeight)); handle.contentView = handleView
-        handleView.atmosphere = atmosphere
-        handleView.clicked = { [weak self] in self?.showPanel(onPointerScreen: false) }
+        handleView.left = enabled(.dockLeft)
+        handleView.clicked = { [weak self] in self?.showPanel() }
         handleView.moved = { [weak self] y in
             guard let self else { return }; let area = self.currentScreen.visibleFrame
-            self.handle.setFrameOrigin(NSPoint(x: area.maxX-self.handle.frame.width, y: min(max(y, area.minY+16), area.maxY-HandleView.paperHeight-16)))
+            self.handle.setFrameOrigin(NSPoint(x: self.enabled(.dockLeft) ? area.minX : area.maxX-self.handle.frame.width, y: min(max(y, area.minY+16), area.maxY-HandleView.paperHeight-16)))
         }
         handleView.finishedDrag = { [weak self] in
             guard let self else { return }; let area = self.currentScreen.visibleFrame
             self.defaults.set((self.handle.frame.midY-area.minY)/area.height, forKey: "handleFraction")
         }
-        positionHandle(on: NSScreen.main ?? NSScreen.screens[0]); handle.orderFrontRegardless()
+        positionHandle(on: NSScreen.screens[0]); handle.orderFrontRegardless()
     }
     func positionHandle(on screen: NSScreen) {
         let area = screen.visibleFrame
         let fraction = defaults.object(forKey: "handleFraction") == nil ? 0.5 : defaults.double(forKey: "handleFraction")
         let y = min(max(area.minY + area.height * fraction - HandleView.paperHeight/2, area.minY+16), area.maxY-HandleView.paperHeight-16)
         let width = HandleView.restingWidth
-        handle.setFrame(NSRect(x: area.maxX-width, y: y, width: width, height: HandleView.paperHeight), display: true)
+        handle.setFrame(NSRect(x: enabled(.dockLeft) ? area.minX : area.maxX-width, y: y, width: width, height: HandleView.paperHeight), display: true)
     }
-    func showPanel(onPointerScreen: Bool = true, asPreview: Bool = false) {
-        let opening = !panel.isVisible
-        openGeneration += 1
-        if !panel.isVisible { previousApp = NSWorkspace.shared.frontmostApplication }
-        let screen = onPointerScreen ? (NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? currentScreen) : currentScreen
-        positionHandle(on: screen)
-        let area = screen.visibleFrame
-        let height = min(CGFloat(310), area.height-32), width = min(CGFloat(320), area.width-24)
+    func drawerFrame() -> NSRect {
+        let area = currentScreen.visibleFrame
+        let width = min(CGFloat(320), area.width-24)
+        let height = min(CGFloat(310), area.height-32)
         let y = min(max(handle.frame.midY-height/2, area.minY+16), area.maxY-height-16)
-        let destination = NSRect(x: area.maxX-width, y: y, width: width, height: height)
+        return .init(x: enabled(.dockLeft) ? area.minX : area.maxX-width, y: y, width: width, height: height)
+    }
+    func showPanel(asPreview: Bool = false) {
+        let opening = !panel.isVisible
+        if opening { previousApp = NSWorkspace.shared.frontmostApplication }
+        let destination = drawerFrame()
         let animate = opening && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        panel.setFrame(animate ? destination.offsetBy(dx: 16, dy: 0) : destination, display: true)
+        panel.setFrame(animate ? destination.offsetBy(dx: enabled(.dockLeft) ? -24 : 24, dy: 0) : destination, display: true)
         panel.alphaValue = animate ? 0 : 1
         panel.contentView?.layoutSubtreeIfNeeded()
         editor.enclosingScrollView?.tile()
@@ -577,11 +545,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
                 panel.animator().alphaValue = 1
             }
         }
-        let location = min(defaults.integer(forKey: "selection"), (editor.string as NSString).length)
+        let location = min(max(0, defaults.integer(forKey: "selection")), (editor.string as NSString).length)
         editor.setSelectedRange(NSRange(location: location, length: 0)); editor.scrollRangeToVisible(editor.selectedRange())
     }
     func checkHover() {
-        guard !inDialog, imagePreview == nil, settingsController?.window?.isVisible != true else { return }
+        guard !inDialog, imagePreview?.window?.isVisible != true, archiveController?.window?.isVisible != true, settingsController?.window?.isVisible != true else { return }
         let pointer = NSEvent.mouseLocation
         let action = drawerInteraction.update(
             insideHandle: handle.frame.contains(pointer),
@@ -589,7 +557,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
             buttonDown: NSEvent.pressedMouseButtons != 0,
             now: ProcessInfo.processInfo.systemUptime)
         switch action {
-        case .expandHandle: showPanel(onPointerScreen: false, asPreview: true)
+        case .expandHandle: showPanel(asPreview: true)
         case .collapseHandle: _ = hidePanel(restoreFocus: false)
         case nil: break
         }
@@ -603,37 +571,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil); panel.makeFirstResponder(editor)
     }
-    func animateHandle(expanded: Bool, animated: Bool = true) {
-        let width = expanded ? HandleView.expandedWidth : HandleView.restingWidth
-        let frame = NSRect(x: currentScreen.visibleFrame.maxX-width, y: handle.frame.minY, width: width, height: HandleView.paperHeight)
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.18 : 0
-            handle.animator().setFrame(frame, display: true)
-        }
-    }
     @discardableResult func hidePanel(restoreFocus: Bool) -> Bool {
-        guard panel.isVisible, !inDialog, imagePreview == nil else { return false }
+        guard panel.isVisible, !inDialog, !tearing, imagePreview?.window?.isVisible != true else { return false }
+        if editor.hasMarkedText() { editor.unmarkText() }
         if dirty && !persist() { drawerInteraction.beginEditing(); panel.acceptsEditingFocus = true; panel.makeKeyAndOrderFront(nil); return false }
         let hadEditingFocus = drawerInteraction.state == .editing
+        setPinned(false)
         drawerInteraction.didHide()
-        editor.hideAtmosphereCaret()
         defaults.set(editor.selectedRange().location, forKey: "selection")
-        openGeneration += 1; panel.orderOut(nil); animateHandle(expanded: false, animated: false); handle.orderFrontRegardless()
+        panel.orderOut(nil); handle.orderFrontRegardless()
         if restoreFocus && hadEditingFocus, let app = previousApp, app.processIdentifier != ProcessInfo.processInfo.processIdentifier { app.activate(options: []) }
         return true
     }
-    func clickedOutside() { if panel.isVisible && !inDialog { hidePanel(restoreFocus: false) } }
-    @objc func deactivated() { closeImagePreview(); clickedOutside() }
+    func windowDidResignKey(_ notification: Notification) {
+        guard notification.object as? NSWindow === panel else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.panel.isKeyWindow, self.drawerInteraction.state == .editing else { return }
+            self.clickedOutside()
+        }
+    }
+    func clickedOutside() {
+        let auxiliaryWindowVisible = imagePreview?.window?.isVisible == true
+            || archiveController?.window?.isVisible == true
+            || settingsController?.window?.isVisible == true
+        guard !auxiliaryWindowVisible, panel.isVisible, !inDialog, !pinned, enabled(.collapseOnBlur) else { return }
+        hidePanel(restoreFocus: false)
+    }
+    @objc func deactivated() {
+        imagePreview?.close()
+        clickedOutside()
+    }
     @objc func hideAction() { hidePanel(restoreFocus: true) }
     @objc func menuToggle() { DispatchQueue.main.async { self.toggle() } }
     @objc func toggle() {
-        if imagePreview != nil { closeImagePreview(); return }
-        if drawerInteraction.state == .hovered { showPanel(onPointerScreen: false) }
+        if imagePreview?.window?.isVisible == true { imagePreview?.close(); return }
+        if drawerInteraction.state == .hovered { showPanel() }
         else if panel.isVisible { hidePanel(restoreFocus: true) }
         else { showPanel() }
     }
     func textDidChange(_ notification: Notification) {
         placeholder.isHidden = !editor.string.isEmpty
+        tearButton.isEnabled = !editor.string.isEmpty && editor.isEditable
+        if editor.isComposing { return }
         dirty = true
         // Synchronous durable save per text change: no debounce window before closing.
         _ = persist()
@@ -645,10 +624,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
             saveIcon.contentTintColor = statusLabel.textColor
             settingsController?.refreshStatus()
         }
+        guard !editor.isComposing else { return false }
         guard let store else { statusLabel.stringValue = "无法保存 · 请导出文字"; statusLabel.textColor = .systemRed; return false }
         do {
-            try store.save(editor.string, fontSizes: editor.savedFontSizes, images: editor.savedImages); dirty = false
-            statusLabel.stringValue = "自动保存"; statusLabel.textColor = muted; statusLabel.toolTip = nil
+            try store.save(editor.string, fontSizes: editor.savedFontSizes, images: editor.savedImages, crossedItems: editor.savedCrossedItems); dirty = false
+            statusLabel.stringValue = pinned ? "自动保存 · 已置顶" : "自动保存"; statusLabel.textColor = PaperIdentity.quiet; statusLabel.toolTip = nil
             saveTimer?.invalidate(); saveTimer = nil
             return true
         } catch {
@@ -666,6 +646,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
     func item(_ title: String, _ action: Selector) -> NSMenuItem { let item = NSMenuItem(title: title, action: action, keyEquivalent: ""); item.target = self; return item }
     func optionsMenu() -> NSMenu {
         let menu = NSMenu()
+        menu.minimumWidth = 216; menu.font = .systemFont(ofSize: 13.5)
         menu.delegate = self
         menu.addItem(item(panel.isVisible ? "收起 QuickNote" : "打开 QuickNote", #selector(menuToggle)))
         menu.addItem(.separator())
@@ -685,43 +666,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
     @objc func checkForUpdates() { updater.check() }
     @objc func retrySave() { _ = persist() }
     @objc func openData() { if let store { NSWorkspace.shared.open(store.directory) } }
-    func showImagePreview(_ attachment: PaperImage) {
-        guard imagePreview == nil else { return }
-        guard let data = store?.imageData(for: attachment.id), let preview = QLPreviewPanel.shared() else {
-            alert("无法打开图片", "原图文件缺失或已损坏，其他笔记内容不受影响。"); return
-        }
-        let url: URL
-        do { url = try PaperImage.quickLookFile(from: data) }
-        catch { alert("无法打开图片", error.localizedDescription); return }
-        let selection = editor.selectedRange()
-        editor.quickLookItem = url as NSURL
-        imagePreview = preview
-        restoreImagePreview = { [weak self] in
+    func showImagePreview(at location: Int) {
+        guard let store else { return }
+        let runs = editor.savedImages
+        guard let index = runs.firstIndex(where: { $0.location == location }) else { return }
+        imagePreview?.close()
+        let viewer = ImageWindowController(store: store, runs: runs, index: index)
+        imagePreview = viewer
+        viewer.onClose = { [weak self] in
             guard let self else { return }
-            self.editor.quickLookItem = nil
-            preview.updateController()
-            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
-            if self.panel.isVisible && NSApp.isActive {
-                self.panel.makeKeyAndOrderFront(nil); self.panel.makeFirstResponder(self.editor)
-                self.editor.setSelectedRange(selection)
+            self.imagePreview = nil
+            if NSApp.isActive && self.panel.isVisible {
+                self.panel.makeKeyAndOrderFront(nil)
+                self.panel.makeFirstResponder(self.editor)
             }
         }
-        preview.updateController()
-        preview.reloadData()
-        preview.makeKeyAndOrderFront(nil)
-        previewVisibilityTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self, weak preview] _ in
-            if preview?.isVisible != true { self?.closeImagePreview() }
+        viewer.present()
+    }
+
+    @objc func showArchive() {
+        if archiveController == nil { archiveController = ArchiveWindowController(app: self) }
+        archiveController?.present()
+    }
+
+    func tearSheet(forceArchive: Bool = false) {
+        guard !tearing, !editor.hasMarkedText(), !editor.string.isEmpty, let store else { return }
+        if dirty && !persist() { return }
+        let archive = forceArchive || enabled(.archiveOnTear)
+        let effect = editor.enclosingScrollView.flatMap(TearOverlay.init(capturing:))
+        do { try store.tear(archive: archive) }
+        catch { alert("换纸失败", error.localizedDescription); return }
+        loadSheet()
+        if enabled(.sound) { PaperSound.shared.play(.tear) }
+        tearing = true; editor.isEditable = false
+        let finish = { [weak self] in
+            guard let self else { return }
+            self.tearing = false; self.editor.isEditable = true
+            self.panel.makeFirstResponder(self.editor)
+            self.archiveController?.reload()
+            self.showTearNotice(archived: archive)
+        }
+        if let effect, let root = panel.contentView, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            root.addSubview(effect); effect.start(completion: finish)
+        } else { finish() }
+    }
+    private func showTearNotice(archived: Bool) {
+        noticeTimer?.invalidate()
+        if archived {
+            archiveLink.title = "已撕纸留档 · 查看留档(" + String((try? store?.archiveEntries().count) ?? 0) + ")" + (pinned ? " · 已置顶" : "")
+            statusLabel.isHidden = true; archiveLink.isHidden = false
+        } else { statusLabel.stringValue = pinned ? "已换新纸 · 已置顶" : "已换新纸" }
+        noticeTimer = Timer.scheduledTimer(withTimeInterval: 4, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            self.archiveLink.isHidden = true; self.statusLabel.isHidden = false
+            self.setPinned(self.pinned)
         }
     }
-    func closeImagePreview() {
-        guard let preview = imagePreview else { return }
-        imagePreview = nil
-        previewVisibilityTimer?.invalidate(); previewVisibilityTimer = nil
-        preview.orderOut(nil)
-        let restore = restoreImagePreview
-        restoreImagePreview = nil
-        restore?()
-    }
+
     @objc func exportText() {
         inDialog = true; defer { inDialog = false }
         let save = NSSavePanel(); save.nameFieldStringValue = "QuickNote.txt"; save.allowedContentTypes = [.plainText]
@@ -736,20 +737,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         guard open.runModal() == .OK, let url = open.url else { return }
         do {
             let candidate = try store.backupText(at: url)
-            let dialog = NSAlert(); dialog.messageText = "恢复这份备份？"; dialog.informativeText = "当前已保存内容会先备份。\n\n" + String(candidate.prefix(700)); dialog.addButton(withTitle: "恢复"); dialog.addButton(withTitle: "取消")
-            guard dialog.runModal() == .alertFirstButtonReturn else { return }
+            let dialog = PaperConfirmation(title: "恢复内容", heading: "恢复这份备份？", subtitle: "当前草稿将先保存到撕纸留档。",
+                                          label: "备份预览", detail: candidate, confirm: "确认恢复")
+            guard dialog.run() == .confirm else { return }
             if dirty && !persist() { alert("当前内容尚未保存", "请先导出当前文字，再恢复备份。"); return }
-            editor.string = try store.restore(from: url); editor.loadFontSizes(store.fontSizes); editor.loadImages(store.images); editor.undoManager?.removeAllActions(); editor.isEditable = true
+            try store.putBack(from: url)
+            loadSheet(); editor.isEditable = true
             placeholder.isHidden = !editor.string.isEmpty; statusLabel.stringValue = "已恢复并保存"; statusLabel.textColor = muted
         } catch { alert("恢复失败", error.localizedDescription) }
     }
     @objc func about() { alert("QuickNote " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""), "一张随时续写的草稿纸。") }
     @objc func toggleLogin() {
-        do { if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() }; statusItem.menu = optionsMenu() }
+        do { if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() }; defaults.set(SMAppService.mainApp.status == .enabled || SMAppService.mainApp.status == .requiresApproval, forKey: "launchAtLogin"); statusItem.menu = optionsMenu() }
         catch { alert("无法更改登录启动", error.localizedDescription) }
     }
     @objc func quit() { NSApp.terminate(nil) }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if editor.hasMarkedText() { editor.unmarkText() }
         if dirty && !persist() { showPanel(); alert("文字尚未保存", "请重试保存或导出文字后再退出。"); return .terminateCancel }
         defaults.set(editor.selectedRange().location, forKey: "selection")
         return .terminateNow
@@ -761,7 +765,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
     @objc func screenChanged() {
         let screen = NSScreen.screens.first { $0.frame.intersects(handle.frame) } ?? NSScreen.main ?? NSScreen.screens[0]
         positionHandle(on: screen)
-        if panel.isVisible { showPanel(onPointerScreen: false, asPreview: drawerInteraction.state == .hovered) }
+        if panel.isVisible { panel.setFrame(drawerFrame(), display: true) }
     }
     @objc func changeShortcut(_ sender: NSMenuItem) { registerShortcut(sender.tag); statusItem.menu = optionsMenu() }
     func registerShortcut(_ index: Int) {
@@ -784,143 +788,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
             RegisterEventHotKey(choices[previous].0, choices[previous].1, EventHotKeyID(signature: 0x514e4f54, id: 1), GetApplicationEventTarget(), 0, &hotKey)
             alert("快捷键被占用", "请在设置的“通用”页面选择另一组快捷键。侧边入口仍可使用。") }
     }
-    func captureSettingsPreview() {
-        showSettings()
-        guard let controller = settingsController, let root = controller.window?.contentView, let directory = store?.directory else { return }
-        for (index, name) in ["general", "data", "about"].enumerated() {
-            controller.showPage(index)
-            controller.window?.displayIfNeeded()
-            guard let bitmap = root.bitmapImageRepForCachingDisplay(in: root.bounds) else { continue }
-            root.cacheDisplay(in: root.bounds, to: bitmap)
-            try? bitmap.representation(using: .png, properties: [:])?.write(to: directory.appendingPathComponent("settings-\(name).png"))
-        }
-        controller.showPage(1)
-        if CommandLine.arguments.contains("--data-dir") { NSApp.terminate(nil) }
-    }
-    /// Deterministic native rendering and focus/persistence smoke test in an isolated directory.
-    func capturePaperPreview() {
-        guard CommandLine.arguments.contains("--data-dir"), let directory = store?.directory else { return }
-        func capture(_ view: NSView, _ name: String) {
-            view.layoutSubtreeIfNeeded(); view.displayIfNeeded()
-            guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
-            view.cacheDisplay(in: view.bounds, to: bitmap)
-            try? bitmap.representation(using: .png, properties: [:])?.write(to: directory.appendingPathComponent(name + ".png"))
-        }
-        _ = hidePanel(restoreFocus: false)
-        animateHandle(expanded: false, animated: false)
-        capture(handleView, "paper-idle")
-        _ = drawerInteraction.update(insideHandle: false, buttonDown: false, now: 0)
-        let action = drawerInteraction.update(insideHandle: true, buttonDown: false, now: 1)
-        showPanel(onPointerScreen: false, asPreview: true)
-        capture(panel.contentView!, "paper-hover")
-        let hoverPassed = action == .expandHandle && panel.isVisible && !panel.isKeyWindow && !editor.isEditable
-        handleView.clicked?()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-            let focusPassed = self.panel.firstResponder === self.editor && self.editor.isEditable
-            self.editor.selectAll(nil)
-            self.editor.insertText("这是用来验证自动换行的连续长句，文字超过便签宽度时应该自动换到下一行，最开始的文字始终保留在纸面内。ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", replacementRange: self.editor.selectedRange())
-            self.editor.setSelectedRange(NSRange(location: 0, length: 7))
-            let enlargeEvent = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift], timestamp: 0, windowNumber: self.panel.windowNumber, context: nil, characters: "+", charactersIgnoringModifiers: "+", isARepeat: false, keyCode: 24)!
-            NSApp.sendEvent(enlargeEvent)
-            let selectionEnlarged = self.editor.savedFontSizes == [.init(location: 0, length: 7, size: 16)]
-            let caret = NSRange(location: 0, length: 0)
-            self.editor.setSelectedRange(caret)
-            let shrinkEvent = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: self.panel.windowNumber, context: nil, characters: "-", charactersIgnoringModifiers: "-", isARepeat: false, keyCode: 27)!
-            NSApp.sendEvent(shrinkEvent)
-            let fontSizesSaved = selectionEnlarged && self.editor.selectedRange() == caret && self.editor.savedFontSizes == [.init(location: 7, length: (self.editor.string as NSString).length - 7, size: 12)] && self.store?.fontSizes == self.editor.savedFontSizes && (try? NoteStore(directory: directory).fontSizes) == self.editor.savedFontSizes
-            self.editor.layoutManager?.ensureLayout(for: self.editor.textContainer!)
-            capture(self.panel.contentView!, "paper-editor")
-            let scroll = self.editor.enclosingScrollView!
-            let manager = self.editor.layoutManager!
-            let glyphs = manager.glyphRange(for: self.editor.textContainer!)
-            var lines = 0
-            manager.enumerateLineFragments(forGlyphRange: glyphs) { _, _, _, _, _ in lines += 1 }
-            let wrapped = lines >= 4 && abs(self.editor.frame.width-scroll.contentSize.width) < 1 && abs(scroll.contentView.bounds.minX) < 0.5
-            let saved = self.store?.text == self.editor.string && !self.dirty
-            _ = self.hidePanel(restoreFocus: false)
-            self.showPanel(onPointerScreen: false)
-            let restored = self.editor.string == self.store?.text && self.panel.firstResponder === self.editor
-            let originalMode = self.atmosphere
-            let originalText = self.editor.string
-            let originalSelection = self.editor.selectedRange()
-            let originalHandleSize = self.handle.frame.size
-            let atmospheresPassed = WritingAtmosphere.allCases.allSatisfy { mode in
-                let item = NSMenuItem()
-                item.representedObject = mode.rawValue
-                self.selectAtmosphere(item)
-                capture(self.handleView, "side-tab-" + mode.rawValue)
-                self.editor.displayIfNeeded()
-                capture(self.panel.contentView!, "editor-" + mode.rawValue)
-                let usesCustomCaret = self.editor.subviews.contains { $0 is AtmosphereCaret && !$0.isHidden }
-                let caretMatches = usesCustomCaret == (mode != .paper)
-                return caretMatches && self.defaults.string(forKey: "writingAtmosphere") == mode.rawValue
-                    && self.handleView.atmosphere == mode
-                    && self.editor.atmosphere == mode
-                    && self.handle.frame.size == originalHandleSize
-                    && self.editor.string == originalText
-                    && self.editor.selectedRange() == originalSelection
-            }
-            let originalItem = NSMenuItem()
-            originalItem.representedObject = originalMode.rawValue
-            self.selectAtmosphere(originalItem)
-            let imageChecks = self.checkImageWorkflow(directory: directory, capture: capture)
-            let result = "hoverPreviewNoFocus=\(hoverPassed)\nclickFocus=\(focusPassed)\nsaved=\(saved)\nwrapped=\(wrapped)\nreopen=\(restored)\nfontSizesSaved=\(fontSizesSaved)\natmospheres=\(atmospheresPassed)\n" + imageChecks
-            try? result.write(to: directory.appendingPathComponent("paper-smoke.txt"), atomically: true, encoding: .utf8)
-            NSApp.terminate(nil)
-        }
-    }
-    private func checkImageWorkflow(directory: URL, capture: (NSView, String) -> Void) -> String {
-        let image = NSImage(size: NSSize(width: 1800, height: 1000), flipped: false) { rect in
-            NSColor.systemBlue.setFill(); rect.fill(); return true
-        }
-        let clipboard = NSPasteboard.withUniqueName()
-        defer { clipboard.releaseGlobally() }
-        guard clipboard.writeObjects([image]), let manager = editor.layoutManager, let container = editor.textContainer else { return "imagePasted=false\n" }
-        let undo = editor.undoManager
-        undo?.beginUndoGrouping()
-        editor.setSelectedRange(NSRange(location: 6, length: 0))
-        let pasted = editor.pasteImage(from: clipboard)
-        undo?.endUndoGrouping()
-        guard let attachment = editor.savedImages.first else { return "imagePasted=false\n" }
-        let persisted = pasted && (try? NoteStore(directory: directory).images) == [attachment]
-        undo?.undo()
-        let undone = editor.savedImages.isEmpty && store?.images.isEmpty == true
-        undo?.redo()
-        let redone = editor.savedImages == [attachment] && store?.images == [attachment]
-        if let root = panel.contentView { capture(root, "paper-with-image") }
-        manager.ensureLayout(for: container)
-        let glyphs = manager.glyphRange(forCharacterRange: NSRange(location: attachment.location, length: 1), actualCharacterRange: nil)
-        let bounds = manager.boundingRect(forGlyphRange: glyphs, in: container)
-        let point = NSPoint(x: bounds.midX + editor.textContainerOrigin.x, y: bounds.midY + editor.textContainerOrigin.y)
-        let position = editor.convert(point, to: nil)
-        let thumbnailFits = bounds.width > 100 && bounds.width <= container.size.width && editor.imageIndex(at: point) == attachment.location
-        if let click = NSEvent.mouseEvent(with: .leftMouseDown, location: position, modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { editor.mouseDown(with: click) }
-        let selection = editor.selectedRange()
-        let selected = imagePreview == nil && selection == NSRange(location: attachment.location, length: 1)
-        if let click = NSEvent.mouseEvent(with: .leftMouseDown, location: position, modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 2, pressure: 1) { editor.mouseDown(with: click) }
-        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.4))
-        let file = editor.quickLookItem as URL?
-        let opened = imagePreview?.isVisible == true && imagePreview?.dataSource === editor && panel.isVisible &&
-            file.flatMap { try? Data(contentsOf: $0) } == store?.imageData(for: attachment.id) && file != nil
-        imagePreview?.orderOut(nil)
-        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3))
-        let closed = imagePreview == nil && panel.isVisible && panel.firstResponder === editor && editor.selectedRange() == selection
-        let cleaned = file.map { !FileManager.default.fileExists(atPath: $0.path) } ?? false
-        if let click = NSEvent.mouseEvent(with: .rightMouseDown, location: position, modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
-           let menu = editor.menu(for: click), let item = menu.items.last, let action = item.action {
-            undo?.beginUndoGrouping(); _ = NSApp.sendAction(action, to: item.target, from: item); undo?.endUndoGrouping()
-        }
-        let deleted = editor.savedImages.isEmpty && store?.images.isEmpty == true
-        undo?.undo()
-        let restored = editor.savedImages == [attachment] && store?.images == [attachment]
-        return "imagePasted=\(persisted)\nimageUndo=\(undone)\nimageRedo=\(redone)\nthumbnailFits=\(thumbnailFits)\nsingleClickSelects=\(selected)\ndoubleClickOpensQuickLook=\(opened)\ncloseReturnsToEditor=\(closed)\npreviewFileCleaned=\(cleaned)\nimageDeleted=\(deleted)\nimageDeleteUndo=\(restored)\n"
-    }
-    func capturePreview() {
-        guard let root = panel.contentView, let bitmap = root.bitmapImageRepForCachingDisplay(in: root.bounds) else { return }
-        root.cacheDisplay(in: root.bounds, to: bitmap)
-        let path = store!.directory.appendingPathComponent("preview.png")
-        try? bitmap.representation(using: .png, properties: [:])?.write(to: path)
-    }
+
 }
 let app = NSApplication.shared
 let delegate = AppDelegate()

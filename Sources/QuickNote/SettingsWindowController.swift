@@ -1,93 +1,48 @@
 import AppKit
 import ServiceManagement
 
-private final class SettingsSurface: NSView {
-    override var isFlipped: Bool { true }
-    init(_ color: NSColor) {
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.backgroundColor = color.cgColor
-    }
-    required init?(coder: NSCoder) { fatalError() }
-}
-
-private final class PaperActionCell: NSButtonCell {
-    override func drawBezel(withFrame frame: NSRect, in view: NSView) {
-        (isHighlighted ? PaperIdentity.selected : PaperIdentity.sidebar).setFill()
-        NSBezierPath(roundedRect: frame.insetBy(dx: 1, dy: 3), xRadius: 6, yRadius: 6).fill()
-    }
-    override func drawInterior(withFrame frame: NSRect, in view: NSView) {
-        let attributes: [NSAttributedString.Key: Any] = [.font: font ?? NSFont.systemFont(ofSize: 13), .foregroundColor: isEnabled ? PaperIdentity.ink : PaperIdentity.muted]
-        let size = (title as NSString).size(withAttributes: attributes)
-        (title as NSString).draw(at: NSPoint(x: frame.midX-size.width/2, y: frame.midY-size.height/2), withAttributes: attributes)
-    }
-
-}
-
-private final class PaperPopupCell: NSPopUpButtonCell {
-    override func draw(withFrame frame: NSRect, in view: NSView) {
-        (isHighlighted ? PaperIdentity.selected : PaperIdentity.sidebar).setFill()
-        NSBezierPath(roundedRect: frame.insetBy(dx: 1, dy: 2), xRadius: 6, yRadius: 6).fill()
-        (titleOfSelectedItem ?? "").draw(at: NSPoint(x: frame.minX+10, y: frame.midY-8), withAttributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: PaperIdentity.ink])
-        symbol("chevron.down")?.draw(in: NSRect(x: frame.maxX-20, y: frame.midY-5, width: 10, height: 10))
+private final class ShortcutCell: NSPopUpButtonCell {
+    override func draw(withFrame frame: NSRect, in controlView: NSView) {
+        let r = frame.insetBy(dx: 0.25, dy: 0.25)
+        let path = NSBezierPath(roundedRect: r, xRadius: 7, yRadius: 7)
+        PaperIdentity.sidebar.setFill(); path.fill()
+        NSColor(hex: 0x483E30).withAlphaComponent(0.16).setStroke(); path.lineWidth = 0.5; path.stroke()
+        ((titleOfSelectedItem ?? "") as NSString).draw(at: .init(x: 12, y: frame.midY-8), withAttributes: [.font: NSFont.systemFont(ofSize: 12.5, weight: .medium), .foregroundColor: ink])
+        symbol("chevron.down")?.draw(in: .init(x: frame.maxX-23, y: frame.midY-5, width: 10, height: 10))
     }
 }
 
-private final class PaperSwitchCell: NSButtonCell {
-    override func draw(withFrame frame: NSRect, in view: NSView) {
-        let track = NSRect(x: frame.minX+2, y: frame.midY-11, width: 38, height: 22)
-        (state == .on ? PaperIdentity.accent : PaperIdentity.rule).setFill()
-        NSBezierPath(roundedRect: track, xRadius: 11, yRadius: 11).fill()
-        PaperIdentity.paper.setFill()
-        NSBezierPath(ovalIn: NSRect(x: track.minX + (state == .on ? 18 : 2), y: track.minY+2, width: 18, height: 18)).fill()
-    }
-}
-
-private final class SettingsNavigationCell: NSButtonCell {
-    override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
-        super.drawInterior(withFrame: cellFrame.insetBy(dx: 12, dy: 2), in: controlView)
-    }
-}
-
-/// A single retained, light-only settings window. Actions use the existing note workflows.
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
-    weak var app: AppDelegate?
-    private let sidebar = SettingsSurface(PaperIdentity.sidebar)
-    private let content = SettingsSurface(PaperIdentity.paper)
-    private var navigation: [NSButton] = []
+    private weak var app: AppDelegate?
+    private let content = PaperSurface(PaperIdentity.canvas)
+    private var nav: [NSButton] = []
+    private let pages = ["通用", "纸面与交互", "数据与备份", "关于"]
     private var page = 0
-    private var saveStatus: NSTextField?
-    private var retryButton: NSButton?
+    private var pageBody = PaperSurface(PaperIdentity.canvas)
+    private var nextY: CGFloat = 20
+    private var status: NSTextField?
+    private var retry: PaperButton?
 
     init(app: AppDelegate) {
         self.app = app
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 500), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-        window.title = "QuickNote 设置"
-        window.appearance = NSAppearance(named: .aqua)
-        window.backgroundColor = PaperIdentity.paper
-        window.isReleasedWhenClosed = false
+        let window = paperWindow("QuickNote 设置", width: 676, height: 476)
         super.init(window: window)
         window.delegate = self
-        let root = SettingsSurface(PaperIdentity.paper)
-        window.contentView = root
-        sidebar.frame = NSRect(x: 0, y: 0, width: 180, height: 500)
-        content.frame = NSRect(x: 181, y: 0, width: 579, height: 500)
-        root.addSubview(sidebar); root.addSubview(content)
-        let border = SettingsSurface(line); border.frame = NSRect(x: 180, y: 0, width: 1, height: 500); root.addSubview(border)
-        for (index, entry) in [("通用", "gearshape"), ("数据与备份", "externaldrive"), ("关于", "info.circle")].enumerated() {
-            let button = NSButton()
-            button.cell = SettingsNavigationCell(textCell: "  " + entry.0)
-            button.target = self; button.action = #selector(selectPage(_:))
-            button.image = symbol(entry.1); button.imagePosition = .imageLeading
-            button.alignment = .left; button.isBordered = false
-            button.font = .systemFont(ofSize: 14, weight: .medium)
-            button.tag = index; button.setAccessibilityLabel(entry.0)
-            button.frame = NSRect(x: 12, y: 24 + index * 52, width: 156, height: 44)
-            button.wantsLayer = true; button.layer?.cornerRadius = 7
-            sidebar.addSubview(button); navigation.append(button)
+        let root = window.contentView!
+        let sidebar = PaperSurface(PaperIdentity.sidebar, frame: .init(x: 0, y: 0, width: 174, height: 476))
+        root.addSubview(sidebar)
+        content.frame = .init(x: 175, y: 0, width: 501, height: 476)
+        root.addSubview(content)
+        for (index, icon) in ["gearshape", "slider.horizontal.3", "externaldrive", "info.circle"].enumerated() {
+            let button = NSButton(title: "   " + pages[index], target: self, action: #selector(selectPage(_:)))
+            button.tag = index; button.image = symbol(icon); button.imagePosition = .imageLeading
+            button.isBordered = false; button.alignment = .left
+            button.imageHugsTitle = true; button.contentTintColor = ink
+            button.frame = .init(x: 8, y: 44 + index*36, width: 158, height: 33)
+            button.wantsLayer = true; button.layer?.cornerRadius = 8
+            sidebar.addSubview(button); nav.append(button)
         }
         showPage(0)
-        window.center()
     }
     required init?(coder: NSCoder) { fatalError() }
     override func showWindow(_ sender: Any?) {
@@ -96,114 +51,120 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         super.showWindow(sender)
         window?.makeKeyAndOrderFront(nil)
     }
-    func windowDidBecomeKey(_ notification: Notification) { refreshStatus() }
-    @objc private func selectPage(_ sender: NSButton) { showPage(sender.tag) }
+    @objc private func selectPage(_ button: NSButton) { showPage(button.tag) }
 
-    private func text(_ value: String, x: CGFloat, y: CGFloat, width: CGFloat, size: CGFloat = 13, color: NSColor = ink, weight: NSFont.Weight = .regular, in host: NSView? = nil) -> NSTextField {
-        let label = NSTextField(labelWithString: value)
-        label.font = .systemFont(ofSize: size, weight: weight); label.textColor = color
-        label.frame = NSRect(x: x, y: y, width: width, height: size + 9)
-        (host ?? content).addSubview(label)
-        return label
-    }
-    private func button(_ title: String, y: CGFloat, action: Selector, in host: NSView) -> NSButton {
-        let button = NSButton(title: title, target: self, action: action)
-        button.cell = PaperActionCell(textCell: title)
-        button.target = self; button.action = action
-        button.bezelStyle = .rounded; button.bezelColor = PaperIdentity.sidebar; button.contentTintColor = ink; button.font = .systemFont(ofSize: 13)
-        button.frame = NSRect(x: 336, y: y, width: 158, height: 32)
-        host.addSubview(button)
-        return button
-    }
-    private func group(height: CGFloat) -> SettingsSurface {
-        let group = SettingsSurface(PaperIdentity.paper)
-        group.frame = NSRect(x: 32, y: 94, width: 515, height: height)
-        group.layer?.cornerRadius = 10
-        group.layer?.borderWidth = 1; group.layer?.borderColor = PaperIdentity.rule.cgColor
-        content.addSubview(group)
-        return group
-    }
-    private func divider(y: CGFloat, in host: NSView) {
-        let view = SettingsSurface(line)
-        view.frame = NSRect(x: 20, y: y, width: 475, height: 1); host.addSubview(view)
-    }
     func showPage(_ index: Int) {
+        guard let app else { return }
         page = index
         content.subviews.forEach { $0.removeFromSuperview() }
-        saveStatus = nil; retryButton = nil
-        for (i, button) in navigation.enumerated() {
-            button.layer?.backgroundColor = (i == page ? PaperIdentity.selected : .clear).cgColor
-            button.contentTintColor = ink
-            button.setAccessibilityValue(i == page ? "已选择" : "未选择")
+        for (i, button) in nav.enumerated() {
+            button.layer?.backgroundColor = (i == index ? PaperIdentity.selected : .clear).cgColor
+            button.font = .systemFont(ofSize: 13, weight: i == index ? .medium : .regular)
         }
-        _ = text(["通用", "数据与备份", "关于 QuickNote"][page], x: 32, y: 32, width: 480, size: 24, weight: .semibold)
-        switch page {
+        paperLabel(pages[index], .init(x: 27, y: 10, width: 190, height: 22), in: content, size: 14.5, weight: .semibold)
+        paperLabel("QuickNote 设置", .init(x: 334, y: 11, width: 140, height: 20), in: content, color: muted).alignment = .right
+        content.addSubview(PaperSurface(line, frame: .init(x: 0, y: 39, width: 501, height: 1)))
+        let scroll = NSScrollView(frame: .init(x: 0, y: 40, width: 501, height: 436))
+        scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.scrollerStyle = .overlay
+        scroll.drawsBackground = false
+        pageBody = PaperSurface(PaperIdentity.canvas)
+        content.addSubview(scroll)
+        nextY = 20; status = nil; retry = nil
+        switch index {
         case 0:
-            let card = group(height: 184)
-            _ = text("全局快捷键", x: 20, y: 24, width: 280, size: 14, weight: .medium, in: card)
-            _ = text("打开或收起 QuickNote", x: 20, y: 49, width: 280, color: muted, in: card)
-            let picker = NSPopUpButton(frame: NSRect(x: 336, y: 28, width: 158, height: 30), pullsDown: false)
-            picker.cell = PaperPopupCell(textCell: "", pullsDown: false)
-            picker.contentTintColor = ink
-            picker.addItems(withTitles: ["⌥ Space", "⌘⇧J", "⌘⇧K"])
-            picker.selectItem(at: min(max(app?.defaults.integer(forKey: "shortcut") ?? 0, 0), 2))
-            picker.target = self; picker.action = #selector(shortcutChanged(_:)); picker.setAccessibilityLabel("全局快捷键")
-            card.addSubview(picker); divider(y: 91, in: card)
-            _ = text("登录时启动", x: 20, y: 115, width: 280, size: 14, weight: .medium, in: card)
-            _ = text("登录 Mac 时自动启动 QuickNote", x: 20, y: 140, width: 300, color: muted, in: card)
-            let toggle = NSButton(frame: NSRect(x: 451, y: 118, width: 44, height: 26))
-            toggle.cell = PaperSwitchCell(textCell: "")
-            toggle.setButtonType(.switch)
-            toggle.state = SMAppService.mainApp.status == .enabled ? .on : .off
-            toggle.target = self; toggle.action = #selector(loginChanged(_:)); toggle.setAccessibilityLabel("登录时启动")
-            card.addSubview(toggle)
-        case 1:
-            let card = group(height: 330)
-            let rows: [(String, String, String, Selector)] = [
-                ("导出笔记", "导出纯文本，图片显示为 [图片]。", "导出文本…", #selector(exportNote)),
-                ("恢复内容", "选择备份，预览后再确认恢复。", "选择备份…", #selector(restoreNote)),
-                ("本机文件", "查看笔记数据与备份文件。", "打开文件夹", #selector(openFolder))
-            ]
-            for (i, row) in rows.enumerated() {
-                let y = CGFloat(i * 88)
-                _ = text(row.0, x: 20, y: y + 19, width: 300, size: 14, weight: .medium, in: card)
-                _ = text(row.1, x: 20, y: y + 45, width: 310, color: muted, in: card)
-                let action = button(row.2, y: y + 25, action: row.3, in: card)
-                action.isEnabled = i == 0 || app?.store != nil
-                if i < rows.count - 1 { divider(y: y + 87, in: card) }
+            let shortcut = NSPopUpButton()
+            shortcut.cell = ShortcutCell(textCell: "", pullsDown: false)
+            shortcut.addItems(withTitles: ["⌥ Space", "⌘⇧J", "⌘⇧K"])
+            shortcut.selectItem(at: app.defaults.integer(forKey: "shortcut"))
+            shortcut.target = self; shortcut.action = #selector(shortcutChanged(_:))
+            let card = group(2)
+            row(card, 0, "全局快捷键", "打开或收起 QuickNote", shortcut, width: 120)
+            row(card, 1, "贴边位置", "把手与纸面吸附在屏幕左侧或右侧", segment(.dockLeft, ["左侧", "右侧"], reversed: true), width: 120)
+            let other = group(2)
+            row(other, 0, "失焦自动收起", "点击其他窗口时自动收起，置顶时可继续显示", toggle(.collapseOnBlur))
+            let login = PaperButton("登录时启动", style: .toggle) { [weak self] in
+                app.toggleLogin()
+                self?.showPage(0)
+                if SMAppService.mainApp.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
             }
-            saveStatus = text("", x: 20, y: 287, width: 305, color: muted, in: card)
-            retryButton = button("立即重试保存", y: 280, action: #selector(retrySave), in: card)
+            login.state = SMAppService.mainApp.status == .enabled || SMAppService.mainApp.status == .requiresApproval ? .on : .off
+            row(other, 1, "登录时启动", "登录 Mac 时自动启动 QuickNote", login)
+        case 1:
+            let card = group(3)
+            row(card, 0, "手写落笔动效", "落笔时墨色渐干，字底留下一道短暂的笔锋细痕", toggle(.inkMotion))
+            row(card, 1, "纸面底纹", "选择素白棉纸或淡雅横线", segment(.ruled, ["素白棉纸", "淡雅横线"]), width: 148)
+            row(card, 2, "纸笔沙沙音效", "落笔、换行、擦除与撕纸时播放轻柔的纸笔声", toggle(.sound))
+            let other = group(3)
+            row(other, 0, "撕纸换新自动留档", "换新纸时，将旧纸封存到「撕纸留档」", toggle(.archiveOnTear))
+            row(other, 1, "回车自动续编与行内轻划", "回车续写下一项，点击行首序号划掉已完成项", toggle(.lists))
+            row(other, 2, "文中插图样式", "调整纸面上图片的显示大小", segment(.mediumImages, ["紧凑缩略", "适中预览"]), width: 148)
+        case 2:
+            let card = group(4)
+            row(card, 0, "导出纯文本", "图片按原位置导出为 [图片]", PaperButton("导出文本…") { app.exportText() }, width: 90)
+            row(card, 1, "撕纸留档", "查看撕下的草稿纸和自动快照", PaperButton("查看留档") { app.showArchive() }, width: 84)
+            row(card, 2, "恢复内容", "选择本机备份，预览后恢复", PaperButton("选择备份…") { app.restoreBackup() }, width: 90)
+            row(card, 3, "本机文件", "查看草稿、原图与备份文件", PaperButton("打开文件夹") { app.openData() }, width: 92)
+            status = paperLabel("", .init(x: 28, y: nextY, width: 250, height: 26), in: pageBody, color: muted)
+            retry = PaperButton("立即重试保存") { app.retrySave() }
+            retry?.frame = .init(x: 350, y: nextY, width: 120, height: 29)
+            pageBody.addSubview(retry!); nextY += 40
             refreshStatus()
         default:
-            let icon = NSImageView(frame: NSRect(x: 32, y: 106, width: 56, height: 56))
-            icon.image = PaperIdentity.image(size: 64); content.addSubview(icon)
-            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
-            _ = text("QuickNote \(version)", x: 106, y: 109, width: 400, size: 19, weight: .semibold)
-            _ = text("一张随时续写的草稿纸。", x: 106, y: 140, width: 400, color: muted)
-            _ = button("检查更新…", y: 200, action: #selector(checkUpdates), in: content)
+            let card = group(2)
+            let icon = NSImageView(frame: .init(x: 18, y: 13, width: 43, height: 43))
+            icon.image = PaperIdentity.image(size: 48); card.addSubview(icon)
+            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1.0"
+            paperLabel("QuickNote " + version, .init(x: 75, y: 12, width: 240, height: 24), in: card, size: 16, weight: .semibold)
+            paperLabel("一张随时续写的草稿纸。", .init(x: 75, y: 38, width: 240, height: 22), in: card, color: muted)
+            row(card, 1, "软件更新", "检查是否有可用的新版本", PaperButton("检查更新…") { app.checkForUpdates() }, width: 94)
         }
+        pageBody.frame = .init(x: 0, y: 0, width: 501, height: max(436, nextY + 4))
+        scroll.documentView = pageBody
     }
-    func refreshStatus() {
-        let failed = app?.dirty == true || app?.store == nil || app?.store?.isBlocked == true
-        saveStatus?.stringValue = failed ? "未保存 · 请重试或导出文字" : ""
-        saveStatus?.textColor = failed ? NSColor(hex: 0x92400e) : muted
-        saveStatus?.isHidden = !failed
-        saveStatus?.superview?.setFrameSize(NSSize(width: 515, height: failed ? 330 : 264))
-        retryButton?.isHidden = !failed
+    private func group(_ rows: Int) -> PaperSurface {
+        let card = PaperSurface(PaperIdentity.card, frame: .init(x: 27, y: nextY, width: 447, height: CGFloat(rows)*70), radius: 11)
+        card.cardBorder(); pageBody.addSubview(card); nextY += card.frame.height + 16
+        for i in 1..<rows {
+            card.addSubview(PaperSurface(NSColor(hex: 0xEFEAE0), frame: .init(x: 18, y: i*70, width: 411, height: 1)))
+        }
+        return card
+    }
+    private func row(_ card: NSView, _ i: Int, _ title: String, _ detail: String, _ control: NSControl, width: CGFloat = 38) {
+        let y = CGFloat(i)*70
+        paperLabel(title, .init(x: 18, y: y+15, width: 400-width, height: 21), in: card, size: 13.5, weight: .medium)
+        paperLabel(detail, .init(x: 18, y: y+39, width: 402-width, height: 19), in: card, color: muted)
+        let h: CGFloat = width == 38 ? 22 : 29
+        control.frame = .init(x: 429-width, y: y+(70-h)/2, width: width, height: h)
+        control.setAccessibilityLabel(title); card.addSubview(control)
+    }
+    private func toggle(_ key: PaperPreference) -> NSControl {
+        let button = PaperButton("", style: .toggle) {}
+        button.state = app?.enabled(key) == true ? .on : .off
+        button.invoke = { [weak app, weak button] in
+            guard let app else { return }
+            app.setPreference(key, !app.enabled(key))
+            button?.state = app.enabled(key) ? .on : .off
+        }
+        return button
+    }
+    private func segment(_ key: PaperPreference, _ labels: [String], reversed: Bool = false) -> PaperSegment {
+        PaperSegment(labels, second: (app?.enabled(key) == true) != reversed) { [weak app] second in
+            app?.setPreference(key, second != reversed)
+        }
     }
     @objc private func shortcutChanged(_ sender: NSPopUpButton) {
         app?.registerShortcut(sender.indexOfSelectedItem)
         sender.selectItem(at: app?.defaults.integer(forKey: "shortcut") ?? 0)
     }
-    @objc private func loginChanged(_ sender: NSButton) {
-        app?.toggleLogin()
-        sender.state = SMAppService.mainApp.status == .enabled ? .on : .off
-        if SMAppService.mainApp.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+    func showCurrentPage() { showPage(page) }
+    func windowWillClose(_ notification: Notification) {
+        guard let app, NSApp.isActive, app.panel.isVisible else { return }
+        app.panel.makeKeyAndOrderFront(nil)
+        app.panel.makeFirstResponder(app.editor)
     }
-    @objc private func checkUpdates() { app?.checkForUpdates() }
-    @objc private func exportNote() { app?.exportText() }
-    @objc private func restoreNote() { app?.restoreBackup(); refreshStatus() }
-    @objc private func openFolder() { app?.openData() }
-    @objc private func retrySave() { app?.retrySave(); refreshStatus() }
+    func refreshStatus() {
+        let failed = app?.dirty == true || app?.store == nil || app?.store?.isBlocked == true
+        status?.stringValue = failed ? "未保存 · 请重试或导出文字" : ""
+        retry?.isHidden = !failed
+    }
 }

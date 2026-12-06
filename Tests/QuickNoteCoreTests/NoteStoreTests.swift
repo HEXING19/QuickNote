@@ -89,4 +89,42 @@ final class NoteStoreTests: XCTestCase {
         XCTAssertThrowsError(try store.save(text, images: [image, image]))
         XCTAssertThrowsError(try store.save(text, images: [.init(location: 0, id: "../previous.json")]))
     }
+
+    func testTearAndPutBackProtectOriginalImageAndCurrentSheet() throws {
+        let store = try NoteStore(directory: temporary())
+        let id = try store.storeImage(Data([1, 2, 3]))
+        let first = "1、" + String(repeating: "棉", count: 21)
+        let text = first + "\n" + NoteStore.imageMarker
+        let image = NoteStore.ImageRun(location: (first as NSString).length + 1, id: id, filename: "示意图.png")
+        try store.save(text, images: [image], crossedItems: [0])
+        try store.tear(archive: true)
+        XCTAssertEqual(store.text, "")
+        let entries = try store.archiveEntries()
+        XCTAssertEqual(entries.count, 1)
+        let tear = try XCTUnwrap(entries.first)
+        XCTAssertTrue(tear.isTear)
+        XCTAssertEqual(tear.title, String(first.prefix(20)))
+        XCTAssertEqual(try store.backupText(at: tear.url), first + "\n[图片]")
+        try store.save("新草稿")
+        try store.putBack(from: tear.url)
+        let reopened = try NoteStore(directory: store.directory)
+        XCTAssertEqual(reopened.text, text)
+        XCTAssertEqual(reopened.images, [image])
+        XCTAssertEqual(reopened.crossedItems, [0])
+        let protected = try XCTUnwrap(reopened.archiveEntries().first { $0.isTear && $0.title == "新草稿" })
+        try reopened.deleteArchive(protected)
+        XCTAssertFalse(try reopened.archiveEntries().contains { $0.url == protected.url })
+        XCTAssertEqual(reopened.imageData(for: id), Data([1, 2, 3]))
+    }
+
+    func testTearOptionalAndPreservationFailure() throws {
+        let store = try NoteStore(directory: temporary())
+        try store.save("不要留档")
+        try store.tear(archive: false)
+        XCTAssertTrue(try store.archiveEntries().isEmpty)
+        try store.save("保留在纸面")
+        try Data().write(to: store.directory.appendingPathComponent("Tears"))
+        XCTAssertThrowsError(try store.tear(archive: true))
+        XCTAssertEqual(try NoteStore(directory: store.directory).text, "保留在纸面")
+    }
 }

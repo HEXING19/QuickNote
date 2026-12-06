@@ -13,7 +13,9 @@ public final class NoteStore {
     public struct ImageRun: Codable, Equatable {
         public let location: Int
         public let id: String
-        public init(location: Int, id: String) {
+        public let filename: String?
+        public init(location: Int, id: String, filename: String? = nil) {
+            self.filename = filename
             self.location = location; self.id = id
         }
     }
@@ -25,13 +27,16 @@ public final class NoteStore {
         let updated: Date
         var fontSizes: [FontSizeRun]? = nil
         var images: [ImageRun]? = nil
+        var crossedItems: [Int]? = nil
     }
     public let directory: URL
     public private(set) var text = ""
     public private(set) var fontSizes: [FontSizeRun] = []
     public private(set) var images: [ImageRun] = []
+    public private(set) var crossedItems: [Int] = []
     public private(set) var recoveryMessage: String?
     public private(set) var isBlocked = false
+    private var currentRecord: Envelope?
     private var lastSnapshot = Date.distantPast
     private let fm = FileManager.default
     public var primary: URL { directory.appendingPathComponent("scratchpad.json") }
@@ -106,6 +111,8 @@ public final class NoteStore {
         return result as String
     }
     private func apply(_ record: Envelope) {
+        currentRecord = record
+        crossedItems = record.crossedItems ?? []
         text = record.text
         fontSizes = record.fontSizes ?? []
         images = record.images ?? []
@@ -128,17 +135,22 @@ public final class NoteStore {
         defer { try? handle.close() }
         try handle.synchronize()
     }
-    public func save(_ value: String, fontSizes: [FontSizeRun] = [], images: [ImageRun] = [], forceSnapshot: Bool = false) throws {
+    public func save(_ value: String, fontSizes: [FontSizeRun] = [], images: [ImageRun] = [], crossedItems: [Int] = [], forceSnapshot: Bool = false) throws {
+        try writeSheet(value, fontSizes: fontSizes, images: images, crossedItems: crossedItems,
+                       takeSnapshot: forceSnapshot || Date().timeIntervalSince(lastSnapshot) >= 60)
+    }
+
+    private func writeSheet(_ value: String, fontSizes: [FontSizeRun], images: [ImageRun], crossedItems: [Int], takeSnapshot: Bool) throws {
         guard !isBlocked else { throw StoreError.blocked }
         guard validImages(images, in: value as NSString) else { throw StoreError.invalid }
         if fm.fileExists(atPath: primary.path), let existing = try? Data(contentsOf: primary), (try? read(primary)) != nil {
             try durableWrite(existing, to: previous)
-            if forceSnapshot || Date().timeIntervalSince(lastSnapshot) >= 60 {
+            if takeSnapshot {
                 try durableWrite(existing, to: backupDirectory.appendingPathComponent("\(Int(Date().timeIntervalSince1970 * 1000))-\(UUID().uuidString.prefix(6)).json"))
                 lastSnapshot = Date()
             }
         }
-        let record = Envelope(version: images.isEmpty ? 1 : 2, text: value, digest: digest(value, images: images), updated: Date(), fontSizes: fontSizes.isEmpty ? nil : fontSizes, images: images.isEmpty ? nil : images)
+        let record = Envelope(version: images.isEmpty ? 1 : 2, text: value, digest: digest(value, images: images), updated: Date(), fontSizes: fontSizes.isEmpty ? nil : fontSizes, images: images.isEmpty ? nil : images, crossedItems: crossedItems.isEmpty ? nil : crossedItems)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try durableWrite(encoder.encode(record), to: primary)
@@ -150,6 +162,10 @@ public final class NoteStore {
         ((try? fm.contentsOfDirectory(at: backupDirectory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
             .filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent > $1.lastPathComponent }
     }
+    public func preview(at url: URL) throws -> (text: String, images: [ImageRun], fontSizes: [FontSizeRun], crossedItems: [Int]) {
+        let record = try read(url)
+        return (record.text, record.images ?? [], record.fontSizes ?? [], record.crossedItems ?? [])
+    }
     public func backupText(at url: URL) throws -> String {
         let record = try read(url)
         return Self.plainText(record.text, images: record.images ?? [])
@@ -158,11 +174,55 @@ public final class NoteStore {
         let recovered = try read(url)
         let blocked = isBlocked
         isBlocked = false
-        do { try save(recovered.text, fontSizes: recovered.fontSizes ?? [], images: recovered.images ?? [], forceSnapshot: true) }
+        do { try save(recovered.text, fontSizes: recovered.fontSizes ?? [], images: recovered.images ?? [], crossedItems: recovered.crossedItems ?? [], forceSnapshot: true) }
         catch { isBlocked = blocked; throw error }
         recoveryMessage = nil
         return recovered.text
     }
+    public struct ArchiveEntry {
+        public let url: URL
+        public let date: Date
+        public let title: String
+        public let isTear: Bool
+    }
+    private var tears: URL { directory.appendingPathComponent("Tears", isDirectory: true) }
+
+    public func archiveEntries() throws -> [ArchiveEntry] {
+        let torn = fm.fileExists(atPath: tears.path) ? try fm.contentsOfDirectory(at: tears, includingPropertiesForKeys: nil) : []
+        return (torn + backups()).compactMap { url in
+            guard url.pathExtension == "json", let record = try? read(url), !record.text.isEmpty else { return nil }
+            let plain = Self.plainText(record.text, images: record.images ?? [])
+            let first = plain.prefix { !$0.isNewline }.prefix(20)
+            let milliseconds = url.deletingPathExtension().lastPathComponent.split(separator: "-").first.flatMap { Double($0) }
+            let date = milliseconds.map { Date(timeIntervalSince1970: $0 / 1000) } ?? record.updated
+            return ArchiveEntry(url: url, date: date, title: first.isEmpty ? "无标题草稿" : String(first),
+                                isTear: url.deletingLastPathComponent().standardizedFileURL.path == tears.standardizedFileURL.path)
+        }.sorted { $0.date == $1.date ? $0.url.lastPathComponent > $1.url.lastPathComponent : $0.date > $1.date }
+    }
+
+    private func preserveCurrentSheet() throws {
+        guard !text.isEmpty, let currentRecord else { return }
+        try fm.createDirectory(at: tears, withIntermediateDirectories: true)
+        let name = "\(Int(Date().timeIntervalSince1970 * 1000))-\(UUID().uuidString).json"
+        try durableWrite(JSONEncoder().encode(currentRecord), to: tears.appendingPathComponent(name))
+    }
+
+    public func tear(archive: Bool) throws {
+        guard !isBlocked else { throw StoreError.blocked }
+        if archive { try preserveCurrentSheet() }
+        try writeSheet("", fontSizes: [], images: [], crossedItems: [], takeSnapshot: false)
+    }
+
+    public func putBack(from url: URL) throws {
+        _ = try read(url)
+        if !isBlocked { try preserveCurrentSheet() }
+        _ = try restore(from: url)
+    }
+
+    public func deleteArchive(_ entry: ArchiveEntry) throws {
+        try fm.removeItem(at: entry.url)
+    }
+
     public enum StoreError: LocalizedError {
         case invalid, blocked
         public var errorDescription: String? {
