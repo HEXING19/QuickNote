@@ -90,6 +90,26 @@ final class NoteStoreTests: XCTestCase {
         XCTAssertThrowsError(try store.save(text, images: [.init(location: 0, id: "../previous.json")]))
     }
 
+    func testImageNamesBelongToEachOccurrenceAndSurviveArchiving() throws {
+        let store = try NoteStore(directory: temporary())
+        let bytes = Data([0, 1, 2, 3])
+        let id = try store.storeImage(bytes)
+        let text = NoteStore.imageMarker + "\n" + NoteStore.imageMarker
+        let first = NoteStore.ImageRun(location: 0, id: id, filename: "修改前")
+        let second = NoteStore.ImageRun(location: 2, id: id, filename: "原图.png")
+        try store.save(text, images: [first, second])
+        let renamed = NoteStore.ImageRun(location: 0, id: id, filename: "产品周会备忘")
+        try store.save(text, images: [renamed, second])
+        try store.tear(archive: true)
+        let archive = try XCTUnwrap(store.archiveEntries().first(where: { $0.isTear }))
+        XCTAssertEqual(try store.preview(at: archive.url).images, [renamed, second])
+        try store.putBack(from: archive.url)
+        let reopened = try NoteStore(directory: store.directory)
+        XCTAssertEqual(reopened.images, [renamed, second])
+        XCTAssertEqual(reopened.imageData(for: id), bytes)
+        XCTAssertEqual(NoteStore.plainText(reopened.text, images: reopened.images), "[图片]\n[图片]")
+    }
+
     func testTearAndPutBackProtectOriginalImageAndCurrentSheet() throws {
         let store = try NoteStore(directory: temporary())
         let id = try store.storeImage(Data([1, 2, 3]))
@@ -126,5 +146,40 @@ final class NoteStoreTests: XCTestCase {
         try Data().write(to: store.directory.appendingPathComponent("Tears"))
         XCTAssertThrowsError(try store.tear(archive: true))
         XCTAssertEqual(try NoteStore(directory: store.directory).text, "保留在纸面")
+    }
+}
+
+extension NoteStoreTests {
+    func testUndoOnlyRemovesLatestTearAndProtectsNewText() throws {
+        let store = try NoteStore(directory: temporary())
+        let image = NoteStore.ImageRun(location: 6, id: try store.storeImage(Data([42])), filename: "图")
+        let font = NoteStore.FontSizeRun(location: 2, length: 3, size: 17)
+        for _ in 0..<2 {
+            try store.save("- API\n\u{fffc}\n说明", fontSizes: [font], images: [image], crossedItems: [0])
+            let first = try store.archiveEntries().filter(\.isTear)
+            let torn = try store.tear(archive: true)
+            if first.isEmpty { continue }
+            try store.save("换纸时输入的文字")
+            XCTAssertTrue(try store.undoTear(torn))
+            let restored = try NoteStore(directory: store.directory)
+            XCTAssertEqual(restored.text, "- API\n\u{fffc}\n说明")
+            XCTAssertEqual(restored.crossedItems, [0])
+            XCTAssertEqual(restored.images, [image])
+            XCTAssertEqual(restored.fontSizes, [font])
+            let entries = try restored.archiveEntries()
+            XCTAssertEqual(entries.filter(\.isTear).map(\.url), first.map(\.url))
+            XCTAssertTrue(entries.contains { !$0.isTear && $0.matches("换纸时") })
+            XCTAssertTrue(entries.contains { $0.isTear && $0.matches("api") && $0.matches("说明") })
+        }
+    }
+
+    func testUndoWithArchivingDisabled() throws {
+        let store = try NoteStore(directory: temporary())
+        try store.save("- 事项", crossedItems: [0])
+        let torn = try store.tear(archive: false)
+        XCTAssertTrue(try store.undoTear(torn))
+        XCTAssertTrue(try store.archiveEntries().isEmpty)
+        XCTAssertEqual(store.text, "- 事项")
+        XCTAssertEqual(store.crossedItems, [0])
     }
 }

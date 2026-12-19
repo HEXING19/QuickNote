@@ -5,6 +5,8 @@ final class ArchiveWindowController: NSWindowController, NSWindowDelegate {
     private weak var app: AppDelegate?
     private let sidebar = PaperSurface(PaperIdentity.sidebar)
     private let content = PaperSurface(PaperIdentity.canvas)
+    let search = PaperSearchBar(frame: .init(x: 10, y: 39, width: 208, height: 29), archive: true)
+    private var filtered: [NoteStore.ArchiveEntry] = []
     private var selection: URL?
     private var entries: [NoteStore.ArchiveEntry] = []
     private let formatter: DateFormatter = {
@@ -25,6 +27,8 @@ final class ArchiveWindowController: NSWindowController, NSWindowDelegate {
         let window = paperWindow("撕纸留档", width: 692, height: 468)
         super.init(window: window)
         window.delegate = self
+        sidebar.addSubview(search)
+        search.changed = { [weak self] _ in self?.filter() }
         sidebar.frame = .init(x: 0, y: 0, width: 228, height: 468)
         content.frame = .init(x: 229, y: 0, width: 463, height: 468)
         window.contentView?.addSubview(sidebar); window.contentView?.addSubview(content)
@@ -46,22 +50,42 @@ final class ArchiveWindowController: NSWindowController, NSWindowDelegate {
         guard let app, let store = app.store else { return }
         do { entries = try store.archiveEntries() }
         catch { app.alert("无法读取留档", error.localizedDescription); return }
-        if !entries.contains(where: { $0.url == selection }) { selection = entries.first?.url }
-        sidebar.subviews.forEach { $0.removeFromSuperview() }
-        paperLabel("共 " + String(entries.count) + " 张", .init(x: 105, y: 11, width: 106, height: 20), in: sidebar, color: muted).alignment = .right
-        let scroll = NSScrollView(frame: .init(x: 0, y: 39, width: 228, height: 381))
+        filter()
+    }
+
+    private func filter() {
+        guard let app, let store = app.store else { return }
+        let query = search.field.stringValue
+        filtered = entries.filter { $0.matches(query) }
+        if !filtered.contains(where: { $0.url == selection }) { selection = filtered.first?.url }
+        sidebar.subviews.filter { $0 !== search }.forEach { $0.removeFromSuperview() }
+        let count = query.isEmpty ? "共 \(entries.count) 张" : "\(filtered.count) / \(entries.count)"
+        paperLabel(count, .init(x: 101, y: 11, width: 110, height: 20), in: sidebar, color: muted).alignment = .right
+        let scroll = NSScrollView(frame: .init(x: 0, y: 76, width: 228, height: 344))
         scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.scrollerStyle = .overlay; scroll.autohidesScrollers = true
         sidebar.addSubview(scroll)
-        let list = PaperSurface(PaperIdentity.sidebar, frame: .init(x: 0, y: 0, width: 228, height: max(381, entries.count*58)))
+        let list = PaperSurface(PaperIdentity.sidebar, frame: .init(x: 0, y: 0, width: 228, height: max(344, filtered.count*58)))
         scroll.documentView = list
-        for (i, entry) in entries.enumerated() {
+        if filtered.isEmpty && !query.isEmpty {
+            paperLabel("没有匹配的留档纸页", .init(x: 8, y: 111, width: 212, height: 20), in: list, color: muted).alignment = .center
+            let clear = PaperButton("清除搜索条件", style: .quiet) { [weak self] in self?.search.cancel() }
+            clear.frame = .init(x: 56, y: 135, width: 116, height: 26)
+            clear.contentTintColor = PaperIdentity.deepAmber
+            list.addSubview(clear)
+        }
+        for (i, entry) in filtered.enumerated() {
             let row = PaperSurface(entry.url == selection ? PaperIdentity.selected : .clear,
                                    frame: .init(x: 8, y: i*58+1, width: 211, height: 55), radius: 8)
             list.addSubview(row)
             let icon = NSImageView(frame: .init(x: 10, y: 12, width: 13, height: 13))
             icon.image = symbol(entry.isTear ? "scissors" : "doc.text"); icon.contentTintColor = entry.isTear ? PaperIdentity.accent : muted
             row.addSubview(icon)
-            paperLabel(entry.title, .init(x: 28, y: 9, width: 174, height: 20), in: row, size: 13, weight: .medium)
+            let title = ArchiveTitle(labelWithString: entry.title)
+            title.font = .systemFont(ofSize: 13, weight: .medium)
+            title.frame = .init(x: 28, y: 9, width: 174, height: 20)
+            title.textColor = ink; title.lineBreakMode = .byTruncatingTail
+            title.hits = PaperText.matches(query, in: entry.title)
+            row.addSubview(title)
             paperLabel(formatter.string(from: entry.date), .init(x: 28, y: 33, width: 108, height: 18), in: row, size: 11, color: muted)
             paperLabel(entry.isTear ? "撕纸留档" : "自动快照", .init(x: 143, y: 33, width: 58, height: 18), in: row, size: 11, color: muted).alignment = .right
             let hit = NSButton(frame: row.bounds); hit.isTransparent = true; hit.target = self; hit.action = #selector(choose(_:))
@@ -74,7 +98,7 @@ final class ArchiveWindowController: NSWindowController, NSWindowDelegate {
         sidebar.addSubview(tear)
         showDetail()
     }
-    @objc private func choose(_ sender: NSButton) { selection = entries[sender.tag].url; reload() }
+    @objc private func choose(_ sender: NSButton) { selection = filtered[sender.tag].url; filter() }
     private func showDetail() {
         guard let app, let store = app.store else { return }
         content.subviews.forEach { $0.removeFromSuperview() }
@@ -82,6 +106,7 @@ final class ArchiveWindowController: NSWindowController, NSWindowDelegate {
         paperLabel("与「撕纸换新」联动", .init(x: 265, y: 11, width: 174, height: 20), in: content, color: muted).alignment = .right
         content.addSubview(PaperSurface(line, frame: .init(x: 0, y: 39, width: 463, height: 1)))
         guard let entry = entries.first(where: { $0.url == selection }) else {
+            guard search.field.stringValue.isEmpty else { return }
             paperLabel("撕下的纸和自动快照会保存在这里。", .init(x: 25, y: 210, width: 412, height: 24), in: content, size: 13, color: muted).alignment = .center
             return
         }
@@ -96,13 +121,16 @@ final class ArchiveWindowController: NSWindowController, NSWindowDelegate {
             scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true
             scroll.scrollerStyle = .overlay; card.addSubview(scroll)
             let preview = PaperView(frame: scroll.bounds)
-            preview.isEditable = false; preview.drawsBackground = false; preview.isVerticallyResizable = true
+            preview.escape = { [weak self] in self?.search.cancel() }
+            preview.isEditable = false; preview.backgroundColor = chrome; preview.drawsBackground = true; preview.isVerticallyResizable = true
             preview.autoresizingMask = [.width]; preview.textContainer?.widthTracksTextView = true
             preview.textContainerInset = .init(width: 12, height: 15); preview.store = store
-            preview.string = sheet.text; preview.textColor = ink
-            preview.preference = { key in key == .mediumImages && app.enabled(key) }
+            preview.loadPaperText(sheet.text)
+            preview.preference = { [weak app] key in key == .lists || (key == .mediumImages && app?.enabled(key) == true) }
+            preview.imageError = { [weak app] in app?.alert($0, $1) }
             preview.loadFontSizes(sheet.fontSizes); preview.loadImages(sheet.images); preview.loadCrossedItems(sheet.crossedItems)
             scroll.documentView = preview
+            preview.tools.search(search.field.stringValue, archive: true)
             let name = "QuickNote_\(entry.isTear ? "Tear" : "Snapshot")_\(filenameFormatter.string(from: entry.date)).txt"
             paperLabel(name, .init(x: 14, y: 289, width: 291, height: 18), in: card, size: 10.5, color: muted, mono: true)
             paperLabel(entry.isTear ? "撕纸留档" : "自动快照", .init(x: 323, y: 287, width: 76, height: 18), in: card, size: 11, color: muted).alignment = .right
@@ -127,5 +155,23 @@ final class ArchiveWindowController: NSWindowController, NSWindowDelegate {
                 b.frame = .init(x: x, y: 422, width: width, height: 29); content.addSubview(b)
             }
         } catch { app.alert("无法预览留档", error.localizedDescription) }
+    }
+}
+
+private final class ArchiveTitle: NSTextField {
+    var hits: [NSRange] = []
+    override func draw(_ dirtyRect: NSRect) {
+        if let font, let rect = cell?.drawingRect(forBounds: bounds) {
+            let source = stringValue as NSString
+            let attributes = [NSAttributedString.Key.font: font]
+            PaperIdentity.match.withAlphaComponent(0.45).setFill()
+            for hit in hits {
+                let x = rect.minX + (source.substring(to: hit.location) as NSString).size(withAttributes: attributes).width
+                let width = (source.substring(with: hit) as NSString).size(withAttributes: attributes).width
+                let box = NSRect(x: x, y: rect.minY, width: width, height: 17)
+                NSBezierPath(roundedRect: box, xRadius: 2, yRadius: 2).fill()
+            }
+        }
+        super.draw(dirtyRect)
     }
 }

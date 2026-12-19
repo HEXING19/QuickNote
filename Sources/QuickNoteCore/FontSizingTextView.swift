@@ -23,8 +23,7 @@ open class FontSizingTextView: NSTextView {
         let bodyFont = NSFont.systemFont(ofSize: bodyFontSize)
         let caretFont = lineStart == contentEnd ? bodyFont : (typingAttributes[.font] as? NSFont ?? font ?? bodyFont)
         let height = caretFont.pointSize
-        let fontInset = max(0, (caretFont.ascender - caretFont.descender - height) / 2)
-        let topInset = min(fontInset, max(0, rect.height - height))
+        let topInset = max(0, (rect.height - height) / 2)
         return NSRect(x: rect.minX, y: rect.minY + topInset, width: rect.width, height: height)
     }
 

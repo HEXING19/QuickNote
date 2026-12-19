@@ -184,6 +184,15 @@ public final class NoteStore {
         public let date: Date
         public let title: String
         public let isTear: Bool
+        private let body: String
+
+        fileprivate init(url: URL, date: Date, title: String, isTear: Bool, body: String) {
+            self.url = url; self.date = date; self.title = title; self.isTear = isTear; self.body = body
+        }
+        package func matches(_ query: String) -> Bool {
+            query.isEmpty || title.range(of: query, options: .caseInsensitive) != nil
+                || body.range(of: query, options: .caseInsensitive) != nil
+        }
     }
     private var tears: URL { directory.appendingPathComponent("Tears", isDirectory: true) }
 
@@ -196,21 +205,45 @@ public final class NoteStore {
             let milliseconds = url.deletingPathExtension().lastPathComponent.split(separator: "-").first.flatMap { Double($0) }
             let date = milliseconds.map { Date(timeIntervalSince1970: $0 / 1000) } ?? record.updated
             return ArchiveEntry(url: url, date: date, title: first.isEmpty ? "无标题草稿" : String(first),
-                                isTear: url.deletingLastPathComponent().standardizedFileURL.path == tears.standardizedFileURL.path)
+                                isTear: url.deletingLastPathComponent().standardizedFileURL.path == tears.standardizedFileURL.path, body: record.text)
         }.sorted { $0.date == $1.date ? $0.url.lastPathComponent > $1.url.lastPathComponent : $0.date > $1.date }
     }
 
-    private func preserveCurrentSheet() throws {
-        guard !text.isEmpty, let currentRecord else { return }
+    @discardableResult private func preserveCurrentSheet() throws -> URL? {
+        guard !text.isEmpty, let currentRecord else { return nil }
         try fm.createDirectory(at: tears, withIntermediateDirectories: true)
-        let name = "\(Int(Date().timeIntervalSince1970 * 1000))-\(UUID().uuidString).json"
-        try durableWrite(JSONEncoder().encode(currentRecord), to: tears.appendingPathComponent(name))
+        let url = tears.appendingPathComponent("\(Int(Date().timeIntervalSince1970 * 1000))-\(UUID().uuidString).json")
+        try durableWrite(JSONEncoder().encode(currentRecord), to: url)
+        return url
     }
 
-    public func tear(archive: Bool) throws {
+    public struct TornSheet {
+        fileprivate let record: Envelope?
+        fileprivate let archive: URL?
+    }
+
+    @discardableResult public func tear(archive: Bool) throws -> TornSheet {
         guard !isBlocked else { throw StoreError.blocked }
-        if archive { try preserveCurrentSheet() }
-        try writeSheet("", fontSizes: [], images: [], crossedItems: [], takeSnapshot: false)
+        let sheet = TornSheet(record: currentRecord, archive: archive ? try preserveCurrentSheet() : nil)
+        do {
+            try writeSheet("", fontSizes: [], images: [], crossedItems: [], takeSnapshot: false)
+        } catch {
+            if let url = sheet.archive { try? fm.removeItem(at: url) }
+            throw error
+        }
+        return sheet
+    }
+
+    /// Commit the restoration before retiring its exact archive. Any intervening
+    /// typing on the new sheet survives as a normal backup.
+    public func undoTear(_ sheet: TornSheet) throws -> Bool {
+        guard let record = sheet.record else { throw StoreError.invalid }
+        try writeSheet(record.text, fontSizes: record.fontSizes ?? [], images: record.images ?? [],
+                       crossedItems: record.crossedItems ?? [], takeSnapshot: !text.isEmpty)
+        if let url = sheet.archive, fm.fileExists(atPath: url.path) {
+            do { try fm.removeItem(at: url) } catch { return false }
+        }
+        return true
     }
 
     public func putBack(from url: URL) throws {

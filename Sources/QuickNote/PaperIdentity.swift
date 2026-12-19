@@ -12,6 +12,8 @@ enum PaperIdentity {
     static let rule = NSColor(hex: 0xEAE5DC)
     static let ink = NSColor(hex: 0x2C2A27)
     static let accent = NSColor(hex: 0xC48838)
+    static let deepAmber = NSColor(hex: 0xA66B20)
+    static let match = NSColor(hex: 0xE9C46A)
     static let border = NSColor(hex: 0x483E30).withAlphaComponent(0.09)
 
     static func drawMark(in rect: NSRect, monochrome: Bool = false) {

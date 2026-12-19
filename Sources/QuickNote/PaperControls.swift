@@ -1,10 +1,11 @@
 import AppKit
 
 enum PaperPreference: String {
-    case dockLeft, collapseOnBlur, inkMotion, ruled, sound, archiveOnTear, lists, mediumImages
+    case clipboardAppend, sound, dockLeft, collapseOnBlur, inkMotion, ruled, archiveOnTear, lists, mediumImages
     static let initial: [String: Any] = [
-        collapseOnBlur.rawValue: true, inkMotion.rawValue: true, sound.rawValue: true,
-        archiveOnTear.rawValue: true, lists.rawValue: true, "shortcut": 2
+        clipboardAppend.rawValue: true, sound.rawValue: false,
+        collapseOnBlur.rawValue: true, inkMotion.rawValue: true,
+        archiveOnTear.rawValue: true, lists.rawValue: true, mediumImages.rawValue: true, "shortcut": 2
     ]
 }
 
@@ -51,9 +52,23 @@ func paperWindow(_ title: String, width: CGFloat, height: CGFloat) -> NSWindow {
 }
 
 final class PaperButton: NSButton {
-    enum Style { case secondary, primary, icon, quiet, toggle }
+    enum Style { case secondary, primary, icon, quiet, divider, toggle }
     var style: Style
     var invoke: () -> Void
+    var hoverTint: NSColor?
+    var hoverFill: NSColor?
+    var restingFill: NSColor = .clear
+    var iconTint: NSColor?
+    var iconSize: CGFloat = 15
+    var radius: CGFloat = 7
+    var underlined = false
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled else { return }
+        super.mouseDown(with: event)
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        refusesFirstResponder || super.acceptsFirstMouse(for: event)
+    }
     private var hover = false
     private var tracking: NSTrackingArea?
     init(_ title: String, icon: String? = nil, style: Style = .secondary, action: @escaping () -> Void) {
@@ -65,11 +80,16 @@ final class PaperButton: NSButton {
         target = self
         self.action = #selector(press)
         isBordered = false
-        font = .systemFont(ofSize: 12.5, weight: .medium)
+        font = style == .divider ? .systemFont(ofSize: 11.5) : .systemFont(ofSize: 12.5, weight: .medium)
         setAccessibilityLabel(title)
         if style == .toggle { setAccessibilityRole(.checkBox) }
     }
     required init?(coder: NSCoder) { fatalError() }
+    override var intrinsicContentSize: NSSize {
+        guard style == .divider else { return super.intrinsicContentSize }
+        let label = (title as NSString).size(withAttributes: [.font: font!])
+        return NSSize(width: label.width + 12 + 4 + 2*6, height: label.height + 2*2)
+    }
     @objc private func press() { invoke() }
     override func updateTrackingAreas() {
         if let tracking { removeTrackingArea(tracking) }
@@ -93,26 +113,41 @@ final class PaperButton: NSButton {
         switch style {
         case .primary: bg = active ? NSColor(hex: 0xB2792D) : PaperIdentity.accent
         case .secondary: bg = active ? NSColor(hex: 0xE7E2D7) : PaperIdentity.sidebar
-        default: bg = active ? NSColor.black.withAlphaComponent(0.045) : .clear
+        default: bg = active ? (hoverFill ?? NSColor.black.withAlphaComponent(0.045)) : restingFill
         }
-        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.25, dy: 0.25), xRadius: 7, yRadius: 7)
+        if style == .divider {
+            bg.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill()
+            let color = active ? ink : (isEnabled ? muted : PaperIdentity.quiet)
+            color.setStroke()
+            let stroke = NSBezierPath()
+            stroke.lineWidth = 1.9
+            stroke.move(to: .init(x: 8, y: bounds.midY))
+            stroke.line(to: .init(x: 16, y: bounds.midY))
+            stroke.stroke()
+            (title as NSString).draw(at: .init(x: 6+12+4, y: 2), withAttributes: [.font: font!, .foregroundColor: color])
+            return
+        }
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.25, dy: 0.25), xRadius: radius, yRadius: radius)
         bg.setFill(); path.fill()
         if style == .secondary {
             NSColor(hex: 0x483E30).withAlphaComponent(0.16).setStroke()
             path.lineWidth = 0.5; path.stroke()
         }
-        let color = isEnabled ? (contentTintColor ?? (style == .primary ? .white : ink)) : PaperIdentity.quiet
-        let attrs: [NSAttributedString.Key: Any] = [.foregroundColor: color, .font: font!]
+        let color = isEnabled ? ((active ? hoverTint : nil) ?? contentTintColor ?? (style == .primary ? .white : ink)) : PaperIdentity.quiet
+        var attrs: [NSAttributedString.Key: Any] = [.foregroundColor: color, .font: font!]
+        if underlined { attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue }
         let caption = style == .icon ? "" : title
         let size = (caption as NSString).size(withAttributes: attrs)
-        let iconWidth: CGFloat = image == nil ? 0 : (caption.isEmpty ? 15 : 19)
+        let iconWidth: CGFloat = image == nil ? 0 : (caption.isEmpty ? iconSize : iconSize+4)
         let x = (bounds.width - size.width - iconWidth) / 2
         if let image {
             NSGraphicsContext.saveGraphicsState()
-            let rect = NSRect(x: x, y: bounds.midY - 7.5, width: 15, height: 15)
+            let rect = NSRect(x: x, y: bounds.midY - iconSize/2, width: iconSize, height: iconSize)
+            let tint = iconTint ?? color
             let tinted = NSImage(size: rect.size, flipped: isFlipped) { r in
                 image.draw(in: r)
-                color.setFill(); r.fill(using: .sourceAtop)
+                tint.setFill(); r.fill(using: .sourceAtop)
                 return true
             }
             if state == .on && style == .icon && toolTip == "取消置顶" {

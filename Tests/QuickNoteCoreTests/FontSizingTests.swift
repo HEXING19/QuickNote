@@ -13,6 +13,10 @@ final class FontSizingTests: XCTestCase {
 
         editor.setSelectedRange(NSRange(location: 1, length: 0))
         editor.typingAttributes = [.font: NSFont.systemFont(ofSize: 14)]
+        let paperLine = NSRect(x: 37, y: 168, width: 1, height: 28)
+        let caret = editor.visibleInsertionPointRect(paperLine)
+        XCTAssertEqual(caret.midY, paperLine.midY)
+        XCTAssertEqual(caret.minX, paperLine.minX)
         let bodyCaretSize = editor.visibleInsertionPointRect(normalLineRect).size
         XCTAssertEqual(bodyCaretSize, NSSize(width: 1, height: 14))
 

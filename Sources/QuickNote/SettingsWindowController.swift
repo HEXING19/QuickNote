@@ -77,9 +77,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             shortcut.addItems(withTitles: ["⌥ Space", "⌘⇧J", "⌘⇧K"])
             shortcut.selectItem(at: app.defaults.integer(forKey: "shortcut"))
             shortcut.target = self; shortcut.action = #selector(shortcutChanged(_:))
-            let card = group(2)
+            let card = group(3)
             row(card, 0, "全局快捷键", "打开或收起 QuickNote", shortcut, width: 120)
             row(card, 1, "贴边位置", "把手与纸面吸附在屏幕左侧或右侧", segment(.dockLeft, ["左侧", "右侧"], reversed: true), width: 120)
+            row(card, 2, "剪贴板静默追加", "复制文字后按快捷键直接追加至末尾，免浏览器与辅助功能权限", toggle(.clipboardAppend))
+            let badge = PaperSurface(NSColor(hex: 0xEFEAE0), frame: .init(x: 122, y: 155, width: 37, height: 21), radius: 5)
+            badge.layer?.borderColor = NSColor(hex: 0xE0D9CC).cgColor
+            badge.layer?.borderWidth = 1
+            paperLabel("⌘⇧A", .init(x: 0, y: 3, width: 37, height: 16), in: badge, size: 10.5,
+                       color: NSColor(hex: 0x6E665B), mono: true).alignment = .center
+            card.addSubview(badge)
             let other = group(2)
             row(other, 0, "失焦自动收起", "点击其他窗口时自动收起，置顶时可继续显示", toggle(.collapseOnBlur))
             let login = PaperButton("登录时启动", style: .toggle) { [weak self] in
@@ -93,10 +100,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             let card = group(3)
             row(card, 0, "手写落笔动效", "落笔时墨色渐干，字底留下一道短暂的笔锋细痕", toggle(.inkMotion))
             row(card, 1, "纸面底纹", "选择素白棉纸或淡雅横线", segment(.ruled, ["素白棉纸", "淡雅横线"]), width: 148)
-            row(card, 2, "纸笔沙沙音效", "落笔、换行、擦除与撕纸时播放轻柔的纸笔声", toggle(.sound))
+            row(card, 2, "追加音效", "剪贴板静默追加成功时播放轻柔的落笔声", toggle(.sound))
             let other = group(3)
             row(other, 0, "撕纸换新自动留档", "换新纸时，将旧纸封存到「撕纸留档」", toggle(.archiveOnTear))
-            row(other, 1, "回车自动续编与行内轻划", "回车续写下一项，点击行首序号划掉已完成项", toggle(.lists))
+            row(other, 1, "回车自动续编与行内轻划", "回车续写下一项，点击行首序号或符号可划掉或恢复", toggle(.lists))
             row(other, 2, "文中插图样式", "调整纸面上图片的显示大小", segment(.mediumImages, ["紧凑缩略", "适中预览"]), width: 148)
         case 2:
             let card = group(4)
@@ -113,7 +120,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             let card = group(2)
             let icon = NSImageView(frame: .init(x: 18, y: 13, width: 43, height: 43))
             icon.image = PaperIdentity.image(size: 48); card.addSubview(icon)
-            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1.0"
+            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.0"
             paperLabel("QuickNote " + version, .init(x: 75, y: 12, width: 240, height: 24), in: card, size: 16, weight: .semibold)
             paperLabel("一张随时续写的草稿纸。", .init(x: 75, y: 38, width: 240, height: 22), in: card, color: muted)
             row(card, 1, "软件更新", "检查是否有可用的新版本", PaperButton("检查更新…") { app.checkForUpdates() }, width: 94)
@@ -156,7 +163,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         app?.registerShortcut(sender.indexOfSelectedItem)
         sender.selectItem(at: app?.defaults.integer(forKey: "shortcut") ?? 0)
     }
-    func showCurrentPage() { showPage(page) }
     func windowWillClose(_ notification: Notification) {
         guard let app, NSApp.isActive, app.panel.isVisible else { return }
         app.panel.makeKeyAndOrderFront(nil)

@@ -17,6 +17,10 @@ final class TearOverlay: NSView {
         super.init(frame: scroll.frame)
     }
     required init?(coder: NSCoder) { fatalError() }
+    func cancel() {
+        timer?.invalidate()
+        removeFromSuperview()
+    }
     func start(completion: @escaping () -> Void) {
         if let root = superview, let bitmap = root.bitmapImageRepForCachingDisplay(in: frame) {
             isHidden = true
