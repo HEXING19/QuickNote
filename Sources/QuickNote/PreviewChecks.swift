@@ -316,10 +316,13 @@ extension AppDelegate {
     private func checkSheetWorkflow(capture: (NSView, String) -> Void) -> String {
         guard let store else { return "store=false\n" }
         var checks: [(String, Bool)] = []
+        func compactHandle() -> Bool {
+            abs(handle.frame.width-29.4) < 1 && abs(handle.frame.height-50.4) < 1
+        }
         setPreference(.dockLeft, true)
-        checks.append(("leftDock", abs(handle.frame.minX-currentScreen.visibleFrame.minX) < 0.5 && abs(panel.frame.minX-handle.frame.minX) < 0.5 && abs(panel.frame.width-412) < 0.5 && abs(panel.frame.height-520) < 0.5))
+        checks.append(("leftDock", compactHandle() && abs(handle.frame.minX-currentScreen.visibleFrame.minX) < 0.5 && abs(panel.frame.minX-handle.frame.minX) < 0.5 && abs(panel.frame.width-412) < 0.5 && abs(panel.frame.height-520) < 0.5))
         setPreference(.dockLeft, false)
-        checks.append(("rightDock", abs(panel.frame.maxX-currentScreen.visibleFrame.maxX) < 0.5 && abs(panel.frame.width-412) < 0.5 && abs(panel.frame.height-520) < 0.5 && abs(handle.frame.width-56) < 1.0 && abs(handle.frame.height-84) < 1.0))
+        checks.append(("rightDock", abs(panel.frame.maxX-currentScreen.visibleFrame.maxX) < 0.5 && abs(panel.frame.width-412) < 0.5 && abs(panel.frame.height-520) < 0.5 && abs(handle.frame.maxX-currentScreen.visibleFrame.maxX) < 0.5 && compactHandle()))
         pinButton.performClick(nil)
         clickedOutside()
         checks.append(("pinned", pinned && panel.isVisible))

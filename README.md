@@ -4,7 +4,7 @@
 
 ## 构建与安装
 
-当前工程版本为 1.2.0。运行 `./scripts/build-app.sh` 生成应用，或运行 `./scripts/package-release.sh` 生成 Universal DMG、ZIP 和 SHA256SUMS.txt。发布后的安装包会放在 [GitHub Releases](https://github.com/HEXING19/QuickNote/releases/latest)。
+当前工程版本为 1.2.1。运行 `./scripts/build-app.sh` 生成应用，或运行 `./scripts/package-release.sh` 生成 Universal DMG、ZIP 和 SHA256SUMS.txt。发布后的安装包会放在 [GitHub Releases](https://github.com/HEXING19/QuickNote/releases/latest)。
 
 支持 macOS 13 及以上。Universal 2 包含 Apple Silicon 与 Intel。当前使用 ad-hoc 签名，未经过 Apple 开发者证书签名与公证，首次打开可能受到 macOS 安全检查限制。
 

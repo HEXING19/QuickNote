@@ -100,9 +100,12 @@ enum EdgePaper {
         // Mirror the paper geometry only. A check mark must always read left to right.
         context.saveGState()
         if left { context.scaleBy(x: -1, y: 1) }
-        context.translateBy(x: -28, y: -42)
-        let paper = NSBezierPath(roundedRect: .init(x: 0, y: 0, width: 74, height: 84), xRadius: 18, yRadius: 18)
-        context.clip(to: CGRect(x: -24, y: -20, width: 80, height: 124))
+        context.translateBy(x: -rect.width/2, y: -rect.height/2)
+        // Extend the rounded edge past the screen so the docked side stays square.
+        let radius: CGFloat = 11.2
+        let paper = NSBezierPath(roundedRect: .init(x: 0, y: 0, width: rect.width + radius, height: rect.height),
+                                 xRadius: radius, yRadius: radius)
+        context.clip(to: CGRect(x: -24, y: -20, width: rect.width + 24, height: rect.height + 40))
         if case .success = state, time < 0.72 {
             let t = time/0.72
             let spread = t <= 0.5 ? 16*t : 8 + 12*(t-0.5)
@@ -115,10 +118,10 @@ enum EdgePaper {
         paper.fill()
         paper.addClip()
         fold.setFill()
-        NSBezierPath(roundedRect: .init(x: -3, y: -3, width: 20, height: 20), xRadius: 3, yRadius: 3).fill()
+        NSBezierPath(roundedRect: .init(x: -2, y: -2, width: 11.8, height: 11.8), xRadius: 2, yRadius: 2).fill()
         if let state {
             state.accent.withAlphaComponent(barAlpha).setFill()
-            NSRect(x: 0, y: 81.5, width: 56, height: 2.5).fill()
+            NSRect(x: 0, y: rect.height - 1.5, width: rect.width, height: 1.5).fill()
             if outline > 0 {
                 state.accent.withAlphaComponent(strokeAlpha).setStroke()
                 paper.lineWidth = 2*outline
@@ -131,12 +134,12 @@ enum EdgePaper {
         if progress < 0.5 {
             context.saveGState()
             context.setAlpha(1 - 2*progress)
-            let size = 29 * (1 - 0.6 * progress)
+            let size = 16.1 * (1 - 0.6 * progress)
             PaperIdentity.drawMark(in: .init(x: -size/2, y: -size/2, width: size, height: size))
             context.restoreGState()
         }
         if let state {
-            let size = 32 * interpolate(progress, [0.55, 0.94, 1.08, 1])
+            let size = 18 * interpolate(progress, [0.55, 0.94, 1.08, 1])
             context.setAlpha(min(1, max(0, (progress-0.15)*2.5)))
             state.drawBadge(in: .init(x: -size/2, y: -size/2, width: size, height: size))
         }

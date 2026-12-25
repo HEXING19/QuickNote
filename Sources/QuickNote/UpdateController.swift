@@ -32,7 +32,7 @@ final class UpdateController {
                 let release = try JSONDecoder().decode(GitHubRelease.self, from: data)
                 guard !release.draft, !release.prerelease,
                       let latest = ReleaseVersion(release.tag_name),
-                      let current = ReleaseVersion(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.0") else { throw failure("发布版本格式不受支持。") }
+                      let current = ReleaseVersion(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.1") else { throw failure("发布版本格式不受支持。") }
                 guard latest > current else { if !automatic { app?.alert("已是最新版本", "当前没有可用的 QuickNote 更新。") }; return }
                 let version = release.tag_name.hasPrefix("v") ? String(release.tag_name.dropFirst()) : release.tag_name
                 guard let asset = release.assets.first(where: { $0.name == "QuickNote-\(version)-universal.zip" }),
@@ -40,7 +40,7 @@ final class UpdateController {
                       asset.browser_download_url.path.hasPrefix("/HEXING19/QuickNote/releases/download/"),
                       let digest = asset.digest, digest.hasPrefix("sha256:"), digest.count == 71 else { throw failure("发布缺少 Universal ZIP 或 SHA-256 校验信息。") }
                 if automatic && app?.defaults.string(forKey: "skippedVersion") == version { return }
-                let currentVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.0"
+                let currentVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.1"
                 let size = asset.size.map { " · 更新包约 " + ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? ""
                 let decision = PaperConfirmation(title: "软件更新", heading: "QuickNote \(version) 现已发布",
                     subtitle: "当前版本 " + currentVersion + size, label: "更新内容", detail: release.body ?? "新版本已发布。",

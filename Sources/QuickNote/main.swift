@@ -317,8 +317,8 @@ final class PaperView: CottonTextView {
     }
 }
 final class HandleView: NSView {
-    static let restingWidth: CGFloat = 56
-    static let paperHeight: CGFloat = 84
+    static let restingWidth: CGFloat = 29.4
+    static let paperHeight: CGFloat = 50.4
     var left = false { didSet { needsDisplay = true } }
     var clicked: (() -> Void)?
     var moved: ((CGFloat) -> Void)?

@@ -41,11 +41,11 @@ final class ClipboardAppendTests: XCTestCase {
         for left in [true, false] {
             for success in [true, false] {
                 for midY in [visible.minY, visible.midY, visible.maxY] {
-                    let handle = CGRect(x: left ? visible.minX : visible.maxX-56, y: midY-42, width: 56, height: 84)
+                    let handle = CGRect(x: left ? visible.minX : visible.maxX-29.4, y: midY-25.2, width: 29.4, height: 50.4)
                     let frame = ReceiptLayout.frame(handle: handle, left: left, visible: visible, success: success)
                     XCTAssertTrue(visible.contains(frame))
                     XCTAssertEqual(frame.width, 244)
-                    XCTAssertEqual(left ? frame.minX-visible.minX : visible.maxX-frame.maxX, 66)
+                    XCTAssertEqual(left ? frame.minX-handle.maxX : handle.minX-frame.maxX, 10, accuracy: 0.01)
                     if midY == visible.midY { XCTAssertEqual(frame.midY, handle.midY, accuracy: 0.5) }
                     if midY == visible.minY { XCTAssertEqual(frame.minY, visible.minY) }
                     if midY == visible.maxY { XCTAssertEqual(frame.maxY, visible.maxY) }

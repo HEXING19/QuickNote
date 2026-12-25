@@ -43,7 +43,7 @@ package enum ReceiptLayout {
     package static func frame(handle: CGRect, left: Bool, visible: CGRect, success: Bool) -> CGRect {
         let width: CGFloat = min(244, visible.width)
         let height: CGFloat = min(success ? 89 : 57, visible.height)
-        let x = left ? visible.minX + 66 : visible.maxX - 66 - width
+        let x = left ? handle.maxX + 10 : handle.minX - 10 - width
         return CGRect(x: min(max(visible.minX, x), visible.maxX - width),
                       y: min(max(visible.minY, (handle.midY - height/2).rounded()), visible.maxY - height),
                       width: width, height: height)

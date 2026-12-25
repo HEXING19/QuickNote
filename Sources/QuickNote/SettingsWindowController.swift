@@ -120,7 +120,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             let card = group(2)
             let icon = NSImageView(frame: .init(x: 18, y: 13, width: 43, height: 43))
             icon.image = PaperIdentity.image(size: 48); card.addSubview(icon)
-            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.0"
+            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.1"
             paperLabel("QuickNote " + version, .init(x: 75, y: 12, width: 240, height: 24), in: card, size: 16, weight: .semibold)
             paperLabel("一张随时续写的草稿纸。", .init(x: 75, y: 38, width: 240, height: 22), in: card, color: muted)
             row(card, 1, "软件更新", "检查是否有可用的新版本", PaperButton("检查更新…") { app.checkForUpdates() }, width: 94)
